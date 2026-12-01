@@ -12,7 +12,11 @@
 #include <limits.h>
 #include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1069,11 +1073,29 @@ static void ApplyLiveQuality(DirectMediaProbe *probe, LDACProfile *profile,
     }
 }
 
+// Under full CPU load a user-interactive thread can still wait 150 ms or more for a core, which
+// lets the LDAC backlog grow until the stream is dropped. The sender wakes about every millisecond
+// and does well under a millisecond of work per wake, so a time-constraint policy fits it.
+static kern_return_t MakeSenderRealtime(void) {
+    mach_timebase_info_data_t timebase;
+    if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) return KERN_FAILURE;
+    double ticksPerMillisecond = 1000000.0 * timebase.denom / timebase.numer;
+    thread_time_constraint_policy_data_t policy = {
+        .period = 0,
+        .computation = (uint32_t)(1 * ticksPerMillisecond),
+        .constraint = (uint32_t)(5 * ticksPerMillisecond),
+        .preemptible = TRUE,
+    };
+    return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                             (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+}
+
 static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain, uint32_t seconds) {
     probe.pcmStarted = YES;
     id activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"LDAC streaming"];
     int qos = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    printf("STREAM_ACTIVITY qosStatus=%d\n", qos);
+    kern_return_t realtime = MakeSenderRealtime();
+    printf("STREAM_ACTIVITY qosStatus=%d realtimeStatus=%d\n", qos, realtime);
     LDACProfile profile = probe.profile;
     LDACFrameFormat transmittedFormat = {profile.frameBytes, profile.bitrateKbps};
     LDACAdaptivePolicy adaptivePolicy = LDACAdaptivePolicyInit();
