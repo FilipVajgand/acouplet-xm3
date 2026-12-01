@@ -1919,6 +1919,13 @@ final class LDACController: ObservableObject {
                 try await output.prepareForReconnect()
                 try Task.checkCancellation()
                 guard self.sessionID == identifier, self.state != .stopping else { return }
+                if !self.hasMusicVolumeForHandoff {
+                    // LDAC cleanup disconnects the headphones to hand audio back to macOS. Nothing else
+                    // reconnects them, so reconnect here and give the controls time to come back
+                    // instead of waiting for a reconnect that never happens.
+                    try await self.reconnectForRecovery(address, identifier: identifier)
+                    guard self.sessionID == identifier, self.state != .stopping else { return }
+                }
                 guard self.hasMusicVolumeForHandoff else {
                     self.suspensionRequested = true
                     self.startupSourceReturn = nil
@@ -1939,6 +1946,28 @@ final class LDACController: ObservableObject {
                 self.fail(error.localizedDescription)
             }
         }
+    }
+
+    private func reconnectForRecovery(_ address: String, identifier: UUID, timeout: TimeInterval = 20) async throws {
+        guard let headphones = devices?.controller(for: address) else { return }
+        let wasConnected = isClassicConnected(address)
+        record("recovery-reconnect", reason: "classicConnected=\(wasConnected); \(musicControlStatus)")
+        if !wasConnected { headphones.connect() }
+        let deadline = Date().addingTimeInterval(timeout)
+        var requestedVolume = false
+        while !hasMusicVolumeForHandoff {
+            guard Date() < deadline else {
+                record("recovery-reconnect-timeout", reason: musicControlStatus)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            try Task.checkCancellation()
+            guard sessionID == identifier, requestedAddress == address, isRecovering, state != .stopping else { return }
+            if !requestedVolume, isClassicConnected(address), headphones.isReady {
+                requestedVolume = headphones.refreshMusicVolume()
+            }
+        }
+        record("recovery-reconnected", reason: musicControlStatus)
     }
 
     private func stopSession(restoreAudio: Bool = true, preserveStartupSourceReturn: Bool = false, reason: String) {
