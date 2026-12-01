@@ -678,6 +678,14 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
                 .contains(where: { playbackReads[$0]?.timedOut == true }) else { return false }
         return reconnectExpiredControlReads()
     }
+    /// Reopens the control link when the music volume stays unusable although no read timed out.
+    /// The WH-1000XM3 sometimes answers the first control session after connecting without ever
+    /// making its volume controllable; a second session fixes that within a couple of seconds.
+    func reopenControlsForUnusableVolume() -> Bool {
+        guard !hasFreshMusicVolumeReadback, playbackReads.isEmpty, queuedPlaybackQueries.isEmpty,
+              playbackReadSequence == nil, pendingPlaybackRefresh.isEmpty else { return false }
+        return reconnectExpiredControlReads(requiringExpiredRead: false)
+    }
     func hasCurrentMusicSourceContext(for localAddress: @autoclosure () -> String?) -> Bool {
         guard hasCurrentTable2Capabilities else { return false }
         guard multipoint.supportsInventory else { return true }
@@ -2362,9 +2370,9 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         requestCurrentSettings()
     }
 
-    private func reconnectExpiredControlReads() -> Bool {
+    private func reconnectExpiredControlReads(requiringExpiredRead: Bool = true) -> Bool {
         guard !isSystemSleeping, !isTerminating, connectionTransition?.isFinished != false, multipointTransition?.isFinished != false,
-              recoveryUsesBLE == nil, isReady, hasExpiredControlRead, powerOffState == nil, !isRunningHeadphoneTest,
+              recoveryUsesBLE == nil, isReady, !requiringExpiredRead || hasExpiredControlRead, powerOffState == nil, !isRunningHeadphoneTest,
               earbudFinder?.isBusy != true, earbudFinder?.mayBeRinging != true,
               sourceTransition?.isFinished != false, deviceActionTransition?.isFinished != false,
               pendingChanges.isEmpty, pendingPlaybackCommand == nil, !isEqualizerUpdatePending,

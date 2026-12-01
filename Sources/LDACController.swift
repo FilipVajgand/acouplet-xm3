@@ -724,6 +724,7 @@ final class LDACController: ObservableObject {
                 if IOBluetoothDevice(addressString: address)?.isClassicConnected() == true { headphones.refreshMusicVolume() }
                 self.record("initial-volume-wait", reason: self.musicControlStatus)
                 let deadline = Date().addingTimeInterval(15)
+                let reopenAt = Date().addingTimeInterval(4)
                 var recoveredVolumeControls = false
                 while !self.hasReadableMusicVolumeForHandoff || !headphones.hasFreshReadableMusicVolumeReadback || headphones.musicVolumeReadbackID == previousReadback {
                     try Task.checkCancellation()
@@ -731,6 +732,10 @@ final class LDACController: ObservableObject {
                     if !recoveredVolumeControls, headphones.recoverMusicVolumeIfNeeded() {
                         recoveredVolumeControls = true
                         self.record("initial-volume-control-recovery", reason: self.musicControlStatus)
+                    } else if !recoveredVolumeControls, Date() >= reopenAt, headphones.reopenControlsForUnusableVolume() {
+                        // The volume was read but never became usable; a fresh control session fixes that.
+                        recoveredVolumeControls = true
+                        self.record("initial-volume-control-reopen", reason: self.musicControlStatus)
                     }
                     try await Task.sleep(for: .milliseconds(100))
                 }
@@ -1955,6 +1960,8 @@ final class LDACController: ObservableObject {
         if !wasConnected { headphones.connect() }
         let deadline = Date().addingTimeInterval(timeout)
         var requestedVolume = false
+        var readySince: Date?
+        var reopenedControls = false
         while !hasMusicVolumeForHandoff {
             guard Date() < deadline else {
                 record("recovery-reconnect-timeout", reason: musicControlStatus)
@@ -1963,8 +1970,16 @@ final class LDACController: ObservableObject {
             try await Task.sleep(for: .milliseconds(250))
             try Task.checkCancellation()
             guard sessionID == identifier, requestedAddress == address, isRecovering, state != .stopping else { return }
-            if !requestedVolume, isClassicConnected(address), headphones.isReady {
-                requestedVolume = headphones.refreshMusicVolume()
+            guard isClassicConnected(address), headphones.isReady else { readySince = nil; continue }
+            if !requestedVolume { requestedVolume = headphones.refreshMusicVolume() }
+            let since = readySince ?? Date()
+            readySince = since
+            // The first control session after reconnecting can stay without a usable volume
+            // although nothing times out. Reopen it once instead of waiting for the deadline.
+            if !reopenedControls, Date().timeIntervalSince(since) >= 4,
+               headphones.recoverMusicVolumeIfNeeded() || headphones.reopenControlsForUnusableVolume() {
+                reopenedControls = true
+                record("recovery-control-reopen", reason: musicControlStatus)
             }
         }
         record("recovery-reconnected", reason: musicControlStatus)
