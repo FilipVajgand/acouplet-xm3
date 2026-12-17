@@ -333,14 +333,122 @@ static void CheckStreamRates(void) {
     puts("STREAM_RATE_CHECK passed: all four rates and native conversion; no capture or Bluetooth.");
 }
 
+// After a Core Audio overload, capture can stay silent while its source is still playing. Restart the
+// capture IO once audible capture has been silent for two seconds after an overload, while another
+// process is playing through the captured output. Cooldowns bound later attempts; the PCM ring is kept.
+typedef struct {
+    uint64_t overloads;
+    uint64_t nonzeroFrames;
+    double lastAudio;
+    double pendingUntil;
+    double lastRecovery;
+    unsigned recoveryAttempts;
+} CaptureRecovery;
+
+static BOOL CaptureRecoveryDue(CaptureRecovery *recovery, double now, uint64_t overloads, uint64_t nonzeroFrames) {
+    if (nonzeroFrames != recovery->nonzeroFrames) {
+        recovery->nonzeroFrames = nonzeroFrames;
+        recovery->lastAudio = now;
+    }
+    if (overloads != recovery->overloads) {
+        recovery->overloads = overloads;
+        if (recovery->nonzeroFrames && (!recovery->recoveryAttempts || now - recovery->lastRecovery >= 10) &&
+            now > recovery->pendingUntil)
+            recovery->pendingUntil = now + 5;
+    }
+    return recovery->pendingUntil > now && now - recovery->lastAudio >= 2;
+}
+
+// Parked, freezing and frozen capture is silent on purpose: neither that silence nor overloads during it
+// may count toward a restart once capture runs again.
+static void CaptureRecoveryPause(CaptureRecovery *recovery, double now, uint64_t overloads) {
+    recovery->overloads = overloads;
+    recovery->lastAudio = now;
+    recovery->pendingUntil = 0;
+}
+
+static BOOL RestartCapture(Capture *capture, CaptureRecovery *recovery, AudioDeviceID aggregate,
+                           AudioDeviceIOProcID io, double now) {
+    if (interrupted || atomic_load(&capture->failed)) return NO;
+    recovery->pendingUntil = 0;
+    recovery->lastRecovery = now;
+    recovery->recoveryAttempts++;
+    printf("PCM_OVERLOAD_RECOVERY attempt=%u overloads=%llu silentMs=%.0f\n", recovery->recoveryAttempts,
+           (unsigned long long)recovery->overloads, (now - recovery->lastAudio) * 1000);
+    if (!Status(AudioDeviceStop(aggregate, io), "OVERLOAD_STOP_AUDIO")) {
+        atomic_store(&capture->failed, 10);
+        return NO;
+    }
+    if (interrupted || atomic_load(&capture->failed)) return NO;
+    if (!Status(AudioDeviceStart(aggregate, io), "OVERLOAD_START_AUDIO")) {
+        atomic_store(&capture->failed, 10);
+        return NO;
+    }
+    return YES;
+}
+
+// Counted outside Capture, which is reset when capture moves to a new clock while these listeners stay installed.
+static atomic_uint_fast64_t captureOverloads;
+
+static OSStatus CaptureOverloaded(AudioObjectID object, UInt32 count,
+                                  const AudioObjectPropertyAddress *addresses, void *context) {
+    for (UInt32 index = 0; index < count; index++) {
+        if (addresses[index].mSelector == kAudioDeviceProcessorOverload) {
+            atomic_fetch_add_explicit(&captureOverloads, 1, memory_order_relaxed);
+            break;
+        }
+    }
+    return noErr;
+}
+
+static BOOL CaptureSourceIsRunning(AudioDeviceID device) {
+    if (device == kAudioObjectUnknown) return NO;
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size) != noErr ||
+        size > 65536 || size % sizeof(AudioObjectID) || !size) return NO;
+    NSMutableData *storage = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, storage.mutableBytes) != noErr ||
+        size > storage.length || size % sizeof(AudioObjectID)) return NO;
+    AudioObjectID *processes = storage.mutableBytes;
+    for (UInt32 index = 0; index < size / sizeof(AudioObjectID); index++) {
+        AudioObjectID process = processes[index];
+        UInt32 running = 0, valueSize = sizeof(running);
+        address.mSelector = kAudioProcessPropertyIsRunningOutput;
+        if (AudioObjectGetPropertyData(process, &address, 0, NULL, &valueSize, &running) != noErr ||
+            valueSize != sizeof(running) || !running) continue;
+        pid_t pid = 0;
+        valueSize = sizeof(pid);
+        address.mSelector = kAudioProcessPropertyPID;
+        if (AudioObjectGetPropertyData(process, &address, 0, NULL, &valueSize, &pid) != noErr ||
+            valueSize != sizeof(pid) || pid <= 0 || pid == getpid()) continue;
+        address.mSelector = kAudioProcessPropertyDevices;
+        address.mScope = kAudioObjectPropertyScopeOutput;
+        AudioObjectID devices[128];
+        valueSize = sizeof(devices);
+        OSStatus status = AudioObjectGetPropertyData(process, &address, 0, NULL, &valueSize, devices);
+        address.mScope = kAudioObjectPropertyScopeGlobal;
+        if (status != noErr || valueSize > sizeof(devices) || valueSize % sizeof(AudioObjectID)) continue;
+        for (UInt32 output = 0; output < valueSize / sizeof(AudioObjectID); output++)
+            if (devices[output] == device) return YES;
+    }
+    return NO;
+}
+
 static BOOL StreamAudioWithClock(Capture *capture, int fd, double duration, pid_t parentPID, BOOL liveRate,
-                                UInt32 streamRate, BOOL *clockFrozen, BOOL (^quiesce)(void)) {
+                                UInt32 streamRate, BOOL *clockFrozen, BOOL (^quiesce)(void),
+                                AudioDeviceID aggregate, AudioDeviceIOProcID io, AudioDeviceID source) {
     double deadline = duration ? MonotonicTime() + duration : INFINITY;
     enum { Running, Freezing, Frozen, Parked } state = Running;
     uint64_t parkStart = 0;
     char command[32];
     size_t pending = 0;
     BOOL retiring = NO;
+    BOOL recoverable = aggregate != kAudioObjectUnknown && io && source != kAudioObjectUnknown;
+    CaptureRecovery recovery = {.overloads = atomic_load_explicit(&captureOverloads, memory_order_relaxed)};
+    uint64_t reportedOverloads = recovery.overloads;
+    double nextHealth = 0, nextRecoveryCheck = 0;
     while (!interrupted && !atomic_load(&capture->failed) && MonotonicTime() < deadline) {
         if (parentPID > 1 && getppid() != parentPID) {
             printf("PCM_PARENT_EXIT pid=%d\n", parentPID);
@@ -413,6 +521,26 @@ static BOOL StreamAudioWithClock(Capture *capture, int fd, double duration, pid_
                         break;
                     }
                     continue;
+                }
+            }
+        }
+        if (recoverable) {
+            double now = MonotonicTime();
+            uint64_t overloads = atomic_load_explicit(&captureOverloads, memory_order_relaxed);
+            if (state != Running) CaptureRecoveryPause(&recovery, now, overloads);
+            else {
+                BOOL due = CaptureRecoveryDue(&recovery, now, overloads, capture->nonzeroFrames);
+                if (overloads != reportedOverloads && now >= nextHealth) {
+                    reportedOverloads = overloads;
+                    nextHealth = now + 1;
+                    printf("PCM_HEALTH callbacks=%llu frames=%llu nonzeroFrames=%llu overloads=%llu recoveryAttempts=%u silentMs=%.0f\n",
+                           (unsigned long long)atomic_load(&capture->streamCallbacks), (unsigned long long)capture->frames,
+                           (unsigned long long)capture->nonzeroFrames, (unsigned long long)overloads, recovery.recoveryAttempts,
+                           recovery.nonzeroFrames ? (now - recovery.lastAudio) * 1000 : 0);
+                }
+                if (due && now >= nextRecoveryCheck) {
+                    nextRecoveryCheck = now + 0.5;
+                    if (CaptureSourceIsRunning(source) && !RestartCapture(capture, &recovery, aggregate, io, now)) break;
                 }
             }
         }
@@ -512,7 +640,8 @@ static BOOL StreamAudioWithClock(Capture *capture, int fd, double duration, pid_
 }
 
 static BOOL StreamAudio(Capture *capture, int fd, double duration, pid_t parentPID, BOOL liveRate, UInt32 streamRate) {
-    return StreamAudioWithClock(capture, fd, duration, parentPID, liveRate, streamRate, NULL, nil);
+    return StreamAudioWithClock(capture, fd, duration, parentPID, liveRate, streamRate, NULL, nil,
+                                kAudioObjectUnknown, NULL, kAudioObjectUnknown);
 }
 
 static void ReadCaptureFixture(int fd, void *buffer, size_t length) {
@@ -1057,6 +1186,9 @@ int main(int argc, const char *argv[]) {
             BOOL cancelledBeforeStream = NO;
             BOOL cleaned = YES;
             __block BOOL tapListening = NO, aggregateListening = NO;
+            BOOL aggregateOverloadListening = NO, sourceOverloadListening = NO;
+            AudioObjectPropertyAddress overloadAddress = {kAudioDeviceProcessorOverload,
+                kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
             AudioObjectPropertyListenerBlock formatListener = nil;
             dispatch_queue_t formatQueue = nil;
             Capture capture = {0};
@@ -1133,6 +1265,13 @@ int main(int argc, const char *argv[]) {
                 if (!Status(AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)composition,
                                                                &aggregate), "CREATE_AGGREGATE")) break;
                 if (sampleComposition && !SetCaptureTapList(aggregate, @[tapUID], "SET_TAP_LIST")) break;
+                if (streaming) {
+                    aggregateOverloadListening = Status(AudioObjectAddPropertyListener(aggregate, &overloadAddress,
+                        CaptureOverloaded, NULL), "LISTEN_AGGREGATE_OVERLOAD");
+                    if (selectedDevice != kAudioObjectUnknown)
+                        sourceOverloadListening = Status(AudioObjectAddPropertyListener(selectedDevice, &overloadAddress,
+                            CaptureOverloaded, NULL), "LISTEN_SOURCE_OVERLOAD");
+                }
 #if !ACOUPLET_AUDIO_HELPER_STREAM_ONLY
                 AudioObjectPropertySelector selectors[] = {
                     kAudioAggregateDevicePropertyComposition, kAudioAggregateDevicePropertyTapList,
@@ -1313,7 +1452,8 @@ int main(int argc, const char *argv[]) {
                             io = NULL;
                             return StopWatchingCaptureFormats(tap, aggregate, formatQueue, formatListener, &tapListening, &aggregateListening);
                         };
-                        captured = StreamAudioWithClock(&capture, pcmFD, duration, parentPID, liveRate, (UInt32)sampleRate, &clockFrozen, quiesce);
+                        captured = StreamAudioWithClock(&capture, pcmFD, duration, parentPID, liveRate, (UInt32)sampleRate, &clockFrozen, quiesce,
+                                                        aggregate, io, selectedDevice);
                         if (!clockFrozen) break;
                         if (capture.converter && !Status(AudioConverterDispose(capture.converter), "DISPOSE_RATE_CONVERTER")) {
                             capture.converter = NULL;
@@ -1347,6 +1487,12 @@ int main(int argc, const char *argv[]) {
             printf("BEFORE_AUDIO_CLEANUP interrupted=%d error=%d\n", interrupted, atomic_load(&capture.failed));
             BOOL listenersQuiesced = StopWatchingCaptureFormats(tap, aggregate, formatQueue, formatListener, &tapListening, &aggregateListening);
             cleaned &= listenersQuiesced;
+            if (aggregateOverloadListening)
+                cleaned &= Status(AudioObjectRemovePropertyListener(aggregate, &overloadAddress, CaptureOverloaded, NULL),
+                                  "UNLISTEN_AGGREGATE_OVERLOAD");
+            if (sourceOverloadListening)
+                cleaned &= Status(AudioObjectRemovePropertyListener(selectedDevice, &overloadAddress, CaptureOverloaded, NULL),
+                                  "UNLISTEN_SOURCE_OVERLOAD");
             BOOL quiesced = !started;
             if (started) {
                 quiesced = Status(AudioDeviceStop(aggregate, io), "STOP_AUDIO");

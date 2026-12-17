@@ -243,7 +243,7 @@ int main(int argc, const char *argv[]) {
         assert(!quiesced);
         quiesced = YES;
         return RingWrite(state, tail, 2);
-    }));
+    }, kAudioObjectUnknown, NULL, kAudioObjectUnknown));
     assert(quiesced && frozen && capture.pipeBytes == 32 && atomic_load(&capture.consumed) == 4);
     Float32 retired[8];
     ReadCaptureFixture(output[0], retired, sizeof(retired));
