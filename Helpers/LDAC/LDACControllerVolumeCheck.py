@@ -263,6 +263,7 @@ final class SonyHeadphonesController: ObservableObject {
     }
     func canPerformConfirmedSettingChange(_ setting: Setting) -> Bool { isReady && !blocksPlaybackCommands && queuedWrite == nil }
     func refresh() { refreshes += 1 }
+    var controlLinkClosedByHeadphonesAt: Date?
     var connectRequests = 0
     func connect() { connectRequests += 1 }
     func retryControlsIfNeeded(forColdLDAC: Bool = false) -> Bool {
@@ -455,7 +456,7 @@ typealias LDACOwnerSession = LDACNativeSession
 final class LDACNativeSession {
     struct Helpers { var isAvailable = true }
     struct Diagnostic { var stage: String; var detail: String; var isFailure = false }
-    struct Completion { var message: String?; var canRetry = false; var requiresAttention = false; var targetDisconnected = false; var waitForReconnect = false }
+    struct Completion { var message: String?; var canRetry = false; var requiresAttention = false; var targetDisconnected = false; var waitForReconnect = false; var headsetEndedStreamAt: Date?; var disconnectRequestedAt: Date? }
     enum Event {
         case diagnostic(Diagnostic)
         case handoffReady, connecting, ownedMediaReady, active(LDACFormat), warmHeld, warmCaptureReady(UUID), warmResumed(LDACFormat), formatChanged(LDACFormat), gainApplied(Double)
@@ -2315,6 +2316,34 @@ enum Check {
         }
         print("PASS actual incident sequence: controls unavailable, safe deliberate disconnect without waitForReconnect, retry exits by releasing output and preserving intent; cleanup errors remain explicit and external route guards hold")
 
+        // Switched-off headphones close the stream and their control link together, before our own disconnect.
+        // A control-link close after our disconnect could be our own doing and must still recover.
+        for controlClosedBeforeOurDisconnect in [true, false] {
+            let (off, offDevice, offOutput, offRaw) = try await started(.v2)
+            offRaw.emit(.handoffReady)
+            try await waitUntil { offOutput.selected }
+            let ended = Date()
+            let disconnecting = ended.addingTimeInterval(0.3)
+            offDevice.controlLinkClosedByHeadphonesAt = controlClosedBeforeOurDisconnect ? ended.addingTimeInterval(-0.05) : disconnecting.addingTimeInterval(0.1)
+            offDevice.isReady = false
+            off.isClassicConnected = { _ in false }
+            offRaw.emit(.connectionLost("The headphones closed the stream"))
+            offRaw.emit(.finished(.init(message: nil, canRetry: true, targetDisconnected: true, waitForReconnect: false,
+                                        headsetEndedStreamAt: ended, disconnectRequestedAt: disconnecting)))
+            if controlClosedBeforeOurDisconnect {
+                precondition(off.session == nil && off.recoveryTask == nil, "Switched-off headphones scheduled a reconnect")
+            } else {
+                precondition(off.session == nil && off.recoveryTask != nil, "A control close after our own disconnect skipped recovery")
+            }
+            try await waitUntil { !off.isSessionRunning }
+            precondition(offOutput.restores == [true] && !offOutput.selected, "Switched-off headphones kept the silent output")
+            precondition(offDevice.connectRequests == (controlClosedBeforeOurDisconnect ? 0 : 1),
+                         "Switched-off headphones were paged, or a recoverable drop was not reconnected")
+            precondition(off.state == .waitingForDevice && off.requestedAddress == offDevice.address,
+                         "Switched-off headphones discarded LDAC intent")
+        }
+        print("PASS switched-off headphones: stream and control closed by the headphones before our disconnect release the output at once without paging and keep LDAC intent; a later control close still recovers")
+
         let (resuming, returning, oldOutput, oldSession) = try await started(.v2)
         let originalPreference = UUID()
         returning.lastConnectionModeChangeID = originalPreference
@@ -2517,7 +2546,7 @@ names = ["canChangeConfiguration", "updateConfiguration", "handleOutputDeselecti
          "hasOtherMusicSource", "selectAudioSource", "beginPhoneHandoff", "observePhoneSource", "phoneHandoffIsCurrent",
          "sendPendingPhoneSelection", "waitForQueuedPhoneSelection", "handlePhoneHeld", "resumePhoneHandoffIfReady", "verifyPhoneOutput", "clearPhoneHandoff", "observeControls",
          "bindingIsCurrent", "musicControlStatus", "waitForControls", "controlsChanged",
-         "rebindControls", "sendPendingVolume", "setOutputGain", "fail", "beginRecovery", "scheduleRecovery", "reconnectForRecovery", "cancelMultipointRequest", "cancelPreparation", "stop", "stopSession",
+         "rebindControls", "sendPendingVolume", "setOutputGain", "fail", "beginRecovery", "scheduleRecovery", "reconnectForRecovery", "headphonesTurnedOff", "cancelMultipointRequest", "cancelPreparation", "stop", "stopSession",
          "suspend", "resumeIfReady", "reconcileConnectionPreferences", "forgetConnectionPreference", "scheduleConnectionPreferenceRestoration", "prepareConnectionMode", "waitForConnectionChange", "restoreConnectionMode",
          "restoreConnectionPreference", "returnStartupSource", "finish", "completeStop"]
 fixture = fixture.replace("precondition(", "check(")

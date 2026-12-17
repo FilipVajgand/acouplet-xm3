@@ -1256,6 +1256,13 @@ final class LDACController: ObservableObject {
                 if completion.waitForReconnect, completion.canRetry, self.requestedAddress == address {
                     self.suspensionRequested = true
                     self.finish(nil, targetDisconnected: true)
+                } else if completion.canRetry, self.requestedAddress == address, self.state != .stopping,
+                          self.headphonesTurnedOff(completion, address: address) {
+                    // Reconnecting would page headphones that are switched off and keep the Mac's audio
+                    // on the silent LDAC output meanwhile. Hand audio back now and resume when they return.
+                    self.record("headphones-turned-off", reason: "stream and controls closed by the headphones")
+                    self.suspensionRequested = true
+                    self.finish(nil, targetDisconnected: true)
                 } else if completion.canRetry, self.requestedAddress == address, self.state != .stopping {
                     if !self.isRecovering { self.beginRecovery(reason: completion.message ?? "Bluetooth connection lost") }
                     self.scheduleRecovery(address, targetDisconnected: completion.targetDisconnected)
@@ -1286,6 +1293,16 @@ final class LDACController: ObservableObject {
 
     private var hasMusicVolumeForHandoff: Bool {
         hasMusicControlTarget && headphones?.hasCurrentMusicVolumeControl == true
+    }
+
+    /// Switched-off headphones close their LDAC stream and their control link together, while still
+    /// connected. A dropped or stalled link does neither. The control link must close before cleanup
+    /// disconnects the headphones, or the closure could be the app's own doing.
+    private func headphonesTurnedOff(_ completion: LDACNativeSession.Completion, address: String) -> Bool {
+        guard let endedAt = completion.headsetEndedStreamAt,
+              let closedAt = devices?.controller(for: address)?.controlLinkClosedByHeadphonesAt,
+              abs(closedAt.timeIntervalSince(endedAt)) <= 2 else { return false }
+        return completion.disconnectRequestedAt.map { closedAt < $0 } ?? true
     }
 
     private var hasOwnedMusicContext: Bool {

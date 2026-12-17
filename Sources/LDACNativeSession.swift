@@ -216,6 +216,10 @@ final class LDACNativeSession: @unchecked Sendable {
         let targetDisconnected: Bool
         let waitForReconnect: Bool
         var captureAccess: LDACAudioCaptureAccess? = nil
+        /// When the headphones closed or aborted the LDAC stream themselves.
+        var headsetEndedStreamAt: Date? = nil
+        /// When cleanup started disconnecting the headphones to hand audio back to macOS.
+        var disconnectRequestedAt: Date? = nil
     }
 
     let id: UUID
@@ -316,6 +320,8 @@ final class LDACNativeSession: @unchecked Sendable {
     private var restoring = false
     private var restoreDisconnected = false
     private var targetUnavailableBeforeRestore = false
+    private var headsetEndedStreamAt: Date?
+    private var disconnectRequestedAt: Date?
     private var nativeAudioRestored = false
     private var restoreDeadline = DispatchTime.distantFuture
     private var restoreTerminationSent = false
@@ -773,6 +779,10 @@ final class LDACNativeSession: @unchecked Sendable {
                 if active { connectionLost("The LDAC Bluetooth connection ended.") }
                 else { failForUser(String(localized: "The LDAC audio connection could not finish setup. Try LDAC again.")) }
             } else if line.hasPrefix("STREAM_CLOSED") || line.hasPrefix("MEDIA_CLOSE_REQUIRED") {
+                // peerSignal=08 (Close) or 0A (Abort) came from the headphones; peerSignal=00 is our own close.
+                if headsetEndedStreamAt == nil, line == "STREAM_CLOSED peerSignal=08" || line == "STREAM_CLOSED peerSignal=0A" {
+                    headsetEndedStreamAt = Date()
+                }
                 mediaCloseRequired = true
                 if !shouldStop {
                     if warmHandoffInProgress, line == "STREAM_CLOSED peerSignal=08" || line == "STREAM_CLOSED peerSignal=0A" {
@@ -1751,6 +1761,7 @@ final class LDACNativeSession: @unchecked Sendable {
             if children["restore-disconnect"] == nil {
                 var arguments = ["--address", address, "--disconnect", "--restore"]
                 if let connectorHandle { arguments += ["--expected-handle", String(format: "%04X", connectorHandle)] }
+                disconnectRequestedAt = Date()
                 try launch("restore-disconnect", executable: helpers.connection, arguments: arguments)
                 restoreDeadline = DispatchTime.now() + 12
                 restoreTerminationSent = false
@@ -1897,6 +1908,8 @@ final class LDACNativeSession: @unchecked Sendable {
                                     requiresAttention: hardFailure || !recoverableFailure || !safe && !nativeAudioRestored || nativeReplacement,
                                     targetDisconnected: (originalConnectionEnded || restoreDisconnected) && !nativeAudioRestored,
                                     waitForReconnect: (originalConnectionEnded || targetUnavailableBeforeRestore) && !nativeAudioRestored)
+        completion.headsetEndedStreamAt = headsetEndedStreamAt
+        completion.disconnectRequestedAt = disconnectRequestedAt
         if capturePermissionMode == .checkOnly {
             if capturePermissionFailure != nil { completion.captureAccess = .permissionRequired }
             else if preflightCompleted && failure == nil { completion.captureAccess = .ready }
