@@ -1545,6 +1545,8 @@ extension LDACNativeSession {
             "Channel closure was confused with confirmed target disconnection: \(mode)")
         try require(completion.waitForReconnect == ["acl-first", "restore-disconnected"].contains(mode),
             "A deliberate recovery disconnection was confused with an unavailable peer: \(mode)")
+        try require((completion.headsetEndedStreamAt != nil) == !(mode == "unclassified" || mode.hasPrefix("requested-stop")),
+            "A stream closed by the headphones was not reported, or a requested stop was reported as theirs: \(mode)")
         try require(events.names.filter { $0 == "failed" }.isEmpty == clean,
             "Expected connection loss was promoted to a transport error: \(mode)")
         if clean && mode.hasPrefix("requested-stop") {

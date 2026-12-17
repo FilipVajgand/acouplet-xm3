@@ -308,6 +308,9 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     @Published private(set) var deviceName = String(localized: "Sony headphones")
     @Published private(set) var address = ""
     @Published private(set) var isDeviceConnected = false
+    /// When the headphones closed the control link while their Bluetooth connection stayed up.
+    /// They do this, together with closing their audio stream, when they are switched off.
+    private(set) var controlLinkClosedByHeadphonesAt: Date?
     @Published private(set) var linkState: LinkState = .searching {
         didSet {
             guard oldValue != linkState else { return }
@@ -13238,6 +13241,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         isDeviceConnected = device?.isClassicConnected() ?? false
         Self.logger.info("Sony control link closed; Classic connected at callback=\(self.isDeviceConnected)")
         if isDeviceConnected {
+            controlLinkClosedByHeadphonesAt = Date()
             linkState = .controlBusy
             lastErrorMessage = String(localized: "The headphone controls disconnected.")
             scheduleRetry()
