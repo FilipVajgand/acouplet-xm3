@@ -723,6 +723,35 @@ final class SonyConnectionControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchedOffHeadphonesShowAsDisconnectedRatherThanControlFailure() async {
+        let channel = DeferredRFCOMMChannel()
+        let controller = SonyHeadphonesController(startAutomatically: false, simulated: true)
+        defer { channel.finishWrite(); controller.simulateControlLoss() }
+        let device = ServiceDiscoveryDevice()
+        device.service = ServiceDiscoveryRecord()
+        device.channel = channel
+        device.reportedName = "WH-1000XM3"
+        device.reportedAddress = "02-00-00-00-00-01"
+        controller.simulateSonyLink(to: device)
+        controller.classicChannelOpenComplete(channel, status: kIOReturnSuccess)
+        await waitForWrites(channel, count: 1)
+
+        // Switched-off headphones close the control link while still connected...
+        controller.classicChannelClosed(channel)
+        XCTAssertEqual(controller.linkState, .controlBusy)
+        XCTAssertNotNil(controller.lastErrorMessage)
+        XCTAssertNotNil(controller.controlLinkClosedByHeadphonesAt)
+
+        // ...and disconnect moments later.
+        device.connected = false
+        controller.simulateInventoryRefresh([device], shouldOpenLink: true)
+        XCTAssertFalse(controller.isDeviceConnected)
+        XCTAssertEqual(controller.linkState, .disconnected)
+        XCTAssertNil(controller.lastErrorMessage)
+        XCTAssertNil(controller.retrySecondsRemaining)
+    }
+
+    @MainActor
     func testClassicChannelCloseReleasesUncompletedWriteWithoutClosingReplacement() async throws {
         var oldChannel: DeferredRFCOMMChannel? = DeferredRFCOMMChannel()
         weak var retainedChannel = oldChannel

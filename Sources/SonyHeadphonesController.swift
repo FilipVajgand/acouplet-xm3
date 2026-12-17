@@ -311,6 +311,9 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     /// When the headphones closed the control link while their Bluetooth connection stayed up.
     /// They do this, together with closing their audio stream, when they are switched off.
     private(set) var controlLinkClosedByHeadphonesAt: Date?
+    /// The error shown after the headphones closed the control link. It no longer applies once the
+    /// headphones have disconnected, as switched-off headphones do moments later.
+    private var controlLinkLossMessage: String?
     @Published private(set) var linkState: LinkState = .searching {
         didSet {
             guard oldValue != linkState else { return }
@@ -3618,6 +3621,13 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     private func finishUnavailableRefresh(_ state: LinkState) {
         if stage != .idle { closeSonyLink() }
         if isDeviceConnected { isDeviceConnected = false }
+        if state == .disconnected, let message = controlLinkLossMessage {
+            // The headphones are gone, not their controls: show them as disconnected, not failed,
+            // and reopen the controls as soon as they reconnect instead of after a retry delay.
+            controlLinkLossMessage = nil
+            if lastErrorMessage == message { lastErrorMessage = nil }
+            cancelScheduledRetry(resetAttempts: true)
+        }
         if linkState != state { linkState = state }
     }
 
@@ -12495,6 +12505,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         nextRetryDate = nil
         retrySecondsRemaining = nil
         lastErrorMessage = nil
+        controlLinkLossMessage = nil
         lastSyncDate = Date()
         if isInitialSync, !usesBluetoothLE, protocolInformation?.generation == .v2,
            connectionTimeSyncSession != controlSession,
@@ -13243,7 +13254,9 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         if isDeviceConnected {
             controlLinkClosedByHeadphonesAt = Date()
             linkState = .controlBusy
-            lastErrorMessage = String(localized: "The headphone controls disconnected.")
+            let message = String(localized: "The headphone controls disconnected.")
+            lastErrorMessage = message
+            controlLinkLossMessage = message
             scheduleRetry()
         } else {
             linkState = .disconnected
