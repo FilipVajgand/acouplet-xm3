@@ -24,6 +24,10 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
 - Reopening the control link when the music volume stays unreadable.
 - Running the LDAC sender with real-time scheduling, so playback holds up
   under CPU load.
+- Restarting LDAC audio capture when it goes silent after a Core Audio
+  overload while music is still playing.
+- Keeping the headphone battery level that macOS shows up to date after an old
+  reading expires.
 - No automatic updates, since the upstream update feed would replace this
   build.
 
