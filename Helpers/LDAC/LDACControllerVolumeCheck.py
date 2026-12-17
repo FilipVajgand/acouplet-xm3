@@ -263,6 +263,8 @@ final class SonyHeadphonesController: ObservableObject {
     }
     func canPerformConfirmedSettingChange(_ setting: Setting) -> Bool { isReady && !blocksPlaybackCommands && queuedWrite == nil }
     func refresh() { refreshes += 1 }
+    var connectRequests = 0
+    func connect() { connectRequests += 1 }
     func retryControlsIfNeeded(forColdLDAC: Bool = false) -> Bool {
         guard forColdLDAC, linkState == .disconnected || linkState == .controlBusy, hasCachedControlChannel else { return false }
         coldControlReopens += 1
@@ -2285,6 +2287,8 @@ enum Check {
                          "Unavailable controls after deliberate disconnect retained the virtual output")
             precondition(casedDevice.connectionRequests.isEmpty,
                          "Unavailable headphones launched ordinary Bluetooth restoration")
+            precondition(casedDevice.connectRequests == 1,
+                         "Recovery did not try once to reconnect headphones it had disconnected itself")
             if cleanupFails {
                 precondition(cased.state == .failed("Fixture lease release failed") && cased.requestedAddress == nil,
                              "A real output cleanup failure was hidden")
@@ -2513,11 +2517,14 @@ names = ["canChangeConfiguration", "updateConfiguration", "handleOutputDeselecti
          "hasOtherMusicSource", "selectAudioSource", "beginPhoneHandoff", "observePhoneSource", "phoneHandoffIsCurrent",
          "sendPendingPhoneSelection", "waitForQueuedPhoneSelection", "handlePhoneHeld", "resumePhoneHandoffIfReady", "verifyPhoneOutput", "clearPhoneHandoff", "observeControls",
          "bindingIsCurrent", "musicControlStatus", "waitForControls", "controlsChanged",
-         "rebindControls", "sendPendingVolume", "setOutputGain", "fail", "beginRecovery", "scheduleRecovery", "cancelMultipointRequest", "cancelPreparation", "stop", "stopSession",
+         "rebindControls", "sendPendingVolume", "setOutputGain", "fail", "beginRecovery", "scheduleRecovery", "reconnectForRecovery", "cancelMultipointRequest", "cancelPreparation", "stop", "stopSession",
          "suspend", "resumeIfReady", "reconcileConnectionPreferences", "forgetConnectionPreference", "scheduleConnectionPreferenceRestoration", "prepareConnectionMode", "waitForConnectionChange", "restoreConnectionMode",
          "restoreConnectionPreference", "returnStartupSource", "finish", "completeStop"]
 fixture = fixture.replace("precondition(", "check(")
 fixture = fixture.replace("__DRIVER_STATES__", driver_states).replace("__VOLUME__", volume).replace("__TRANSFER__", transfer).replace("__METHODS__", "\n".join(member(name) for name in names))
+# Like ReconnectBackoff above, the recovery reconnect wait is scaled down; its logic is unchanged.
+assert fixture.count("timeout: TimeInterval = 20)") == 1
+fixture = fixture.replace("timeout: TimeInterval = 20)", "timeout: TimeInterval = 0.2)")
 
 with tempfile.TemporaryDirectory(prefix="acouplet-ldac-controller-volume-") as directory:
     directory = Path(directory)
