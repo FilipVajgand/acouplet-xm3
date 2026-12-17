@@ -1,4 +1,4 @@
-# Acouplet
+# Acouplet XM3
 
 A menu bar app for Sony Bluetooth headphones, earbuds and speakers.
 
