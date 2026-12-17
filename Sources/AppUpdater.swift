@@ -21,7 +21,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate, @MainAct
         controller.updater.publisher(for: \.allowsAutomaticUpdates).assign(to: &$allowsAutomaticUpdates)
     }
 
+    /// Personal fork: never take updates from the upstream feed, which would replace this build
+    /// and its fixes. Without a started updater nothing is checked and "Check for Updates…" stays off.
+    static let isEnabled = false
+
     func start() {
+        guard Self.isEnabled else { return }
         controller.startUpdater()
     }
 

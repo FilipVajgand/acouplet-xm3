@@ -244,7 +244,7 @@ struct SettingsView: View {
             }
             #endif
             #if ACOUPLET_SPARKLE
-            Section("Updates") {
+            if AppUpdater.isEnabled { Section("Updates") {
                 Toggle("Automatically check for updates", isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
                     set: { updater.setAutomaticallyChecksForUpdates($0) }
@@ -256,7 +256,7 @@ struct SettingsView: View {
                 .disabled(!updater.allowsAutomaticUpdates)
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.canCheckForUpdates)
-            }
+            } }
             #endif
         }
         .safeAreaInset(edge: .bottom) {
