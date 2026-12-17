@@ -13,6 +13,29 @@ This is an early alpha, primarily tested on WF-1000XM5. Other models are
 recognized, but not every feature has been tested on every model. Available
 controls depend on what the device supports.
 
+## About this fork
+
+This fork of [Acouplet](https://github.com/baglayan/acouplet) focuses on the
+Sony WH-1000XM3, especially LDAC playback. It is based on upstream 0.34 and
+adds:
+
+- Reconnecting the headphones during LDAC recovery instead of giving up.
+- Handing audio back to the Mac right away when the headphones are switched
+  off, and showing them as disconnected rather than as a control failure.
+- Reopening the control link when the music volume stays unreadable.
+- Running the LDAC sender with real-time scheduling, so playback holds up
+  under CPU load.
+- No automatic updates, since the upstream update feed would replace this
+  build.
+
+The recovery reconnect and the switched-off audio hand-back are open upstream as
+pull request [#23](https://github.com/baglayan/acouplet/pull/23), and the
+real-time sender as [#24](https://github.com/baglayan/acouplet/pull/24).
+
+This fork publishes no releases: build it from source as described below.
+Issues are turned off here; problems that also occur in upstream Acouplet can
+be reported [there](https://github.com/baglayan/acouplet/issues).
+
 ## Getting started for users
 
 Requires macOS 15.4 or later. Testing has primarily used Apple silicon and
