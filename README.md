@@ -9,9 +9,9 @@ A menu bar app for Sony Bluetooth headphones, earbuds and speakers.
 - Experimental LDAC playback.
 - English and Turkish interfaces.
 
-This is an early alpha, primarily tested on WF-1000XM5. Other models are
-recognized, but not every feature has been tested on every model. Available
-controls depend on what the device supports.
+This fork is developed and tested with the WH-1000XM3. Other Sony models are
+recognized, but not every feature is tested on them, and the available controls
+depend on what each device supports.
 
 ## About this fork
 
