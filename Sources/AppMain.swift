@@ -1,4 +1,5 @@
 import AppIntents
+import AppKit
 import SwiftUI
 
 @main
@@ -11,6 +12,12 @@ enum AcoupletMain {
             return
         }
         #endif
+        if CommandLine.arguments.contains("--unregister-login-item") {
+            // This launch only removes the login item and exits. Keep it out of the running-application check
+            // before AppKit starts, so a background service launching alongside it does not take it for another
+            // Acouplet and quit.
+            NSApplication.shared.setActivationPolicy(.prohibited)
+        }
         AcoupletApp.main()
     }
 }
