@@ -28,6 +28,8 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
   overload while music is still playing.
 - Keeping the headphone battery level that macOS shows up to date after an old
   reading expires.
+- Keeping Acouplet running after an update is installed, instead of leaving it
+  closed until the next login.
 - No automatic updates, since the upstream update feed would replace this
   build.
 
