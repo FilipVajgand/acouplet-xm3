@@ -122,6 +122,8 @@ final class SonyHeadphonesController: ObservableObject {
     struct VolumeWrite { let volume: Int; let isCurrent: (() -> Bool)? }
     var deviceModel = Model.whXM4
     var address = "02:00:00:00:00:01"
+    var ldacEqualizerCurve: String?
+    func setLDACStreaming(_ streaming: Bool) {}
     @Published var playback = Playback()
     var multipoint = Multipoint()
     var earbudFinder: EarbudFinder?
@@ -494,13 +496,20 @@ final class LDACNativeSession {
                   outputDeviceUID: LDACNativeOutput.uid, priority: nil, configuration: configuration,
                   recoveryAttempt: recoveryAttempt, restoringOnly: restoringOnly, receive: receive)
     }
-    func start() {}
+    var started = false
+    func start() { started = true }
     func emit(_ event: Event) { receive(event) }
     func allowHandoff() { handoffs += 1 }
     func park() { parkRequests += 1 }
     func resumeParkedStream() { resumeRequests += 1 }
     func allowParkedStart(_ authorization: UUID) { parkedStartAuthorizations.append(authorization) }
     func updateGain(_ gain: Double) { gains.append(gain) }
+    var equalizers: [String] = []
+    var equalizersBeforeStart = 0
+    func updateEqualizer(_ curve: String) {
+        equalizers.append(curve)
+        if !started { equalizersBeforeStart += 1 }
+    }
     func updateConfiguration(_ configuration: LDACConfiguration) { configurations.append(configuration) }
     func stop(restoreAudio: Bool) { stops += 1; audioRestorations.append(restoreAudio) }
     func recoverConnection(reason: String) { recoveries.append(reason) }
@@ -510,6 +519,7 @@ final class LDACNativeSession {
 @MainActor
 final class Controller: ObservableObject {
     var state = LDACState.off
+    var sentEqualizerCurve: String?
     var targetAddress: String?
     var menuBarControlOrigin: (controller: ObjectIdentifier, session: UInt64)?
     var menuBarControlsAtHandoff: MenuBarHeadphoneControls?
@@ -704,6 +714,23 @@ enum Check {
         headphones.confirmVolume()
         try await waitUntil { controller.usable }
         return (controller, headphones, output, raw)
+    }
+
+    // The equalizer curve reaches LDAC when the session starts and whenever the headphones change it.
+    @MainActor
+    static func checkEqualizerForwarding() async throws {
+        let (controller, device, _, raw) = try await active(.v1)
+        precondition(raw.equalizers == ["off"] && raw.equalizersBeforeStart == 1, "LDAC did not start with the equalizer curve")
+        device.ldacEqualizerCurve = "bass=7 400=0 1000=0 2500=0 6300=0 16000=0"
+        device.objectWillChange.send()
+        for _ in 0..<200 where raw.equalizers.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(raw.equalizers.count == 2 && raw.equalizers.last == device.ldacEqualizerCurve,
+                     "A changed equalizer curve did not reach LDAC")
+        device.objectWillChange.send()
+        try await Task.sleep(for: .milliseconds(30))
+        precondition(raw.equalizers.count == 2, "An unchanged equalizer curve was sent to LDAC again")
+        try await stop(controller)
+        print("PASS the equalizer curve reaches LDAC at start and on change, and only when it changes")
     }
 
     @MainActor
@@ -1058,6 +1085,10 @@ enum Check {
     @MainActor
     static func main() async throws {
         precondition(ProcessInfo.processInfo.environment["ACOUPLET_TESTING"] == "1")
+        if ProcessInfo.processInfo.arguments.contains("--check-equalizer") || ProcessInfo.processInfo.arguments.count == 1 {
+            try await checkEqualizerForwarding()
+            if ProcessInfo.processInfo.arguments.contains("--check-equalizer") { return }
+        }
         if ProcessInfo.processInfo.arguments.contains("--check-cold-controls-overlap") || ProcessInfo.processInfo.arguments.count == 1 {
             try await checkColdControlsOverlap()
             if ProcessInfo.processInfo.arguments.contains("--check-cold-controls-overlap") { return }
@@ -2547,7 +2578,7 @@ enum Check {
 names = ["canChangeConfiguration", "updateConfiguration", "handleOutputDeselection", "observeDeselectedSourceReturn", "needsStopBeforeTermination", "nextRecoveryDelay", "canResumeRecovery", "deviceUnavailableReason", "refreshDriverState", "captureMenuBarControls", "captureMenuBarControlsFromActiveSession", "start", "validateSourceResume", "selectMacAudioSource", "launch", "hasMusicControlTarget", "hasReadableMusicVolumeForHandoff", "hasMusicVolumeForHandoff", "hasOwnedMusicContext",
          "hasOtherMusicSource", "selectAudioSource", "beginPhoneHandoff", "observePhoneSource", "phoneHandoffIsCurrent",
          "sendPendingPhoneSelection", "waitForQueuedPhoneSelection", "handlePhoneHeld", "resumePhoneHandoffIfReady", "verifyPhoneOutput", "clearPhoneHandoff", "observeControls",
-         "bindingIsCurrent", "musicControlStatus", "waitForControls", "controlsChanged",
+         "bindingIsCurrent", "musicControlStatus", "waitForControls", "controlsChanged", "forwardEqualizerCurve",
          "rebindControls", "sendPendingVolume", "setOutputGain", "fail", "beginRecovery", "scheduleRecovery", "reconnectForRecovery", "headphonesTurnedOff", "cancelMultipointRequest", "cancelPreparation", "stop", "stopSession",
          "suspend", "resumeIfReady", "reconcileConnectionPreferences", "forgetConnectionPreference", "scheduleConnectionPreferenceRestoration", "prepareConnectionMode", "waitForConnectionChange", "restoreConnectionMode",
          "restoreConnectionPreference", "returnStartupSource", "finish", "completeStop"]
@@ -2570,10 +2601,11 @@ with tempfile.TemporaryDirectory(prefix="acouplet-ldac-controller-volume-") as d
     subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", str(swift), "-o", str(binary)],
                    env=environment, check=True)
     arguments = ["--check-source-return"] if "--check-source-return" in sys.argv else ["--check-source-preflight"] if "--check-source-preflight" in sys.argv else ["--check-handoff-refresh"] if "--check-handoff-refresh" in sys.argv or "--check-handoff-mutations" in sys.argv else ["--check-volume-observation"] if "--check-volume-observation" in sys.argv else ["--check-headphone-mute"] if "--check-mute-mutations" in sys.argv or "--check-headphone-mute" in sys.argv else []
-    for check in ["--check-live-configuration", "--check-readable-handoff", "--check-output-deselection", "--check-route-first-source-return", "--check-startup-output-deselection", "--check-pending-source-return", "--check-phone-handoff", "--check-cold-controls-overlap"]:
+    if "--check-equalizer-mutations" in sys.argv: arguments = ["--check-equalizer"]
+    for check in ["--check-equalizer", "--check-live-configuration", "--check-readable-handoff", "--check-output-deselection", "--check-route-first-source-return", "--check-startup-output-deselection", "--check-pending-source-return", "--check-phone-handoff", "--check-cold-controls-overlap"]:
         if check in sys.argv: arguments = [check]
     subprocess.run([str(binary), *arguments], env=environment, check=True)
-    if "--check-mutations" in sys.argv or "--check-mute-mutations" in sys.argv or "--check-handoff-mutations" in sys.argv:
+    if "--check-mutations" in sys.argv or "--check-mute-mutations" in sys.argv or "--check-handoff-mutations" in sys.argv or "--check-equalizer-mutations" in sys.argv:
         mutations = [
             ("handoff refresh wait", "if headphones.hasFreshReadableMusicVolumeReadback { break }", "break",
              "Routine playback refresh aborted handoff instead of awaiting its existing reads"),
@@ -2603,17 +2635,24 @@ with tempfile.TemporaryDirectory(prefix="acouplet-ldac-controller-volume-") as d
             ("control-only recovery", "if readinessTask == nil { waitForControls(address, rebinding: true) }",
              'beginRecovery(reason: "fixture control loss")\n        session?.recoverConnection(reason: "fixture control loss")',
              "Control-only loss did not silence and revoke writes while retaining the raw session"),
+            ("equalizer forwarding", "        guard state != .stopping else { return }\n        forwardEqualizerCurve()",
+             "        guard state != .stopping else { return }", "A changed equalizer curve did not reach LDAC"),
+            ("equalizer at start", "        sentEqualizerCurve = nil\n        forwardEqualizerCurve()\n        session.start()",
+             "        session.start()", "LDAC did not start with the equalizer curve"),
             ("native volume provenance", "if controls.scalar != self.lastNativeVolumeScalar { self.nativeVolumeChangeID = UUID() }",
              "", "A newer Mac volume request was lost or admitted before confirmation"),
         ]
         for name, before, after, failure in mutations:
             if "--check-handoff-mutations" in sys.argv and not name.startswith("handoff"): continue
             if "--check-mute-mutations" in sys.argv and not name.startswith("headphone mute"): continue
+            if "--check-equalizer-mutations" in sys.argv and not name.startswith("equalizer"): continue
             assert fixture.count(before) == 1
             swift.write_text(fixture.replace(before, after))
             subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-parse-as-library", str(swift), "-o", str(binary)],
                            env=environment, check=True)
-            mutation_arguments = ["--check-handoff-refresh"] if name.startswith("handoff") else arguments or ["--skip-handoff-refresh"]
+            mutation_arguments = (["--check-handoff-refresh"] if name.startswith("handoff")
+                                  else ["--check-equalizer"] if name.startswith("equalizer")
+                                  else arguments or ["--skip-handoff-refresh"])
             result = subprocess.run([str(binary), *mutation_arguments], env=environment, capture_output=True, text=True)
             assert result.returncode == 1 and failure in result.stderr, (name, result.returncode, result.stdout, result.stderr)
             print(f"PASS mutation rejected: missing {name} admission witness")

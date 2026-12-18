@@ -1975,12 +1975,110 @@ final class SonyLegacyControllerTests: XCTestCase {
         XCTAssertEqual(controller.simulatedControlSession, session)
     }
 
-    private func beginController() -> SonyHeadphonesController {
+    // The WH-1000XM3 switches its own equalizer off while it plays LDAC and reports it as off, so while
+    // Acouplet streams LDAC to it, Acouplet keeps the selection, applies it to the audio and sends nothing.
+    func testWHXM3KeepsItsEqualizerSelectionDuringLDAC() throws {
+        let controller = makeXM3EqualizerController()
+        defer { controller.simulateControlLoss() }
+        XCTAssertNil(controller.ldacEqualizerCurve)
+        controller.setLDACStreaming(true)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=7 400=0 1000=0 2500=0 6300=0 16000=0")
+        deliver([0x59, 1, 0, 6, 10, 10, 10, 10, 10, 10], to: controller)
+        deliver([0x57, 1, 0, 6, 10, 10, 10, 10, 10, 10], to: controller)
+        XCTAssertEqual(controller.equalizerPreset, .bassBoost)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=7 400=0 1000=0 2500=0 6300=0 16000=0")
+
+        let sent = controller.simulatedTransmittedFrames.count
+        controller.setEqualizerPreset(.bright)
+        XCTAssertEqual(controller.equalizerPreset, .bright)
+        XCTAssertEqual(controller.equalizer.settings?.values, [-1, 0, 5, 7, 7, 9])
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=-1 400=0 1000=5 2500=7 6300=7 16000=9")
+        controller.setEqualizerPreset(.off)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "off")
+        controller.setEqualizerPreset(.manual)
+        var curve = try XCTUnwrap(controller.equalizer.flatSettings)
+        curve.values = [3, -2, 0, 1, 4, -6]
+        controller.setCustomEqualizer(curve)
+        XCTAssertEqual(controller.equalizer.settings, curve)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=3 400=-2 1000=0 2500=1 6300=4 16000=-6")
+        XCTAssertFalse(controller.simulatedTransmittedFrames.dropFirst(sent).contains { $0.payload.first == 0x58 })
+        XCTAssertNil(controller.pendingChanges[.equalizer])
+    }
+
+    func testWHXM3OffersOnlyPresetsWithKnownCurvesDuringLDAC() {
+        let controller = makeXM3EqualizerController()
+        defer { controller.simulateControlLoss() }
+        deliver([0x59, 1, 0xA1, 6, 12, 11, 10, 9, 8, 7], to: controller)
+        XCTAssertTrue(controller.equalizerPresetIsAvailable(0xA2))
+        controller.setLDACStreaming(true)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=2 400=1 1000=0 2500=-1 6300=-2 16000=-3")
+        XCTAssertFalse(controller.equalizerPresetIsAvailable(0xA2))
+        for preset: UInt8 in [0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0xA0] {
+            XCTAssertTrue(controller.equalizerPresetIsAvailable(preset), String(format: "%02X", preset))
+        }
+        controller.setEqualizerPreset(.bassBoost)
+        controller.setEqualizerPreset(0xA2)
+        XCTAssertEqual(controller.equalizerPreset, .bassBoost)
+        controller.setEqualizerPreset(0xA1)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=2 400=1 1000=0 2500=-1 6300=-2 16000=-3")
+    }
+
+    func testWHXM3RestoresTheSelectionOnTheHeadphonesAfterLDAC() async throws {
+        let controller = makeXM3EqualizerController()
+        defer { controller.simulateControlLoss() }
+        controller.ldacEqualizerRestoreDelay = 0.05
+        controller.setLDACStreaming(true)
+        controller.setEqualizerPreset(.relaxed)
+        controller.setLDACStreaming(false)
+        XCTAssertNil(controller.ldacEqualizerCurve)
+        XCTAssertNil(controller.simulatedPendingFrame)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0x13, 0])
+        acknowledgeAll(controller)
+        deliver([0x59, 1, 0x13, 6, 1, 7, 9, 7, 5, 2], to: controller)
+        XCTAssertEqual(controller.equalizerPreset, .relaxed)
+        XCTAssertNil(controller.pendingChanges[.equalizer])
+    }
+
+    func testWHXM3RestoresAManualCurveAfterSelectingManual() async throws {
+        let controller = makeXM3EqualizerController()
+        defer { controller.simulateControlLoss() }
+        controller.ldacEqualizerRestoreDelay = 0.05
+        controller.setLDACStreaming(true)
+        controller.setEqualizerPreset(.manual)
+        var curve = try XCTUnwrap(controller.equalizer.flatSettings)
+        curve.values = [3, -2, 0, 1, 4, -6]
+        controller.setCustomEqualizer(curve)
+        controller.setLDACStreaming(false)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0xA0, 0])
+        acknowledgeAll(controller)
+        deliver([0x59, 1, 0xA0, 6, 10, 10, 10, 10, 10, 10], to: controller)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0xFF, 6, 13, 8, 10, 11, 14, 4])
+    }
+
+    func testOtherModelsKeepTheirOwnEqualizerDuringLDAC() {
+        let controller = makeController(supportsEqualizer: true)
+        defer { controller.simulateControlLoss() }
+        deliver([0x51, 1, 6, 21, 3, 0xA0, 0, 0x16, 0, 0, 0], to: controller)
+        deliver([0x53, 1, 0], to: controller)
+        let metadata: [UInt8] = SonyEqualizerBand.legacy.flatMap { [$0.informationType, UInt8($0.value >> 8), UInt8($0.value & 0xFF)] }
+        deliver([0x5B, 1, 6] + metadata, to: controller)
+        deliver([0x57, 1, 0x16, 6, 10, 10, 10, 10, 10, 10], to: controller)
+        acknowledgeAll(controller)
+        controller.setLDACStreaming(true)
+        XCTAssertNil(controller.ldacEqualizerCurve)
+        controller.setEqualizerPreset(0)
+        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0, 0])
+    }
+
+    private func beginController(named model: String = "WF-1000XM4") -> SonyHeadphonesController {
         let controller = SonyHeadphonesController(startAutomatically: false, simulated: true)
-        controller.simulateDeviceConnection(named: "WF-1000XM5", controlBusy: true)
+        controller.simulateDeviceConnection(named: model == "WF-1000XM4" ? "WF-1000XM5" : model, controlBusy: true)
         controller.simulateProtocolMessage([0x01, 0, 2, 0x10], beginConnection: true)
         acknowledgeAll(controller)
-        let name = Array("WF-1000XM4".utf8)
+        let name = Array(model.utf8)
         deliver([0x05, 1, UInt8(name.count)] + name, to: controller)
         deliver([0x05, 3, 0x30, 0xFF], to: controller)
         return controller
@@ -2001,6 +2099,28 @@ final class SonyLegacyControllerTests: XCTestCase {
         acknowledgeAll(controller)
         deliver(state ?? ambient, to: controller)
         acknowledgeAll(controller)
+        return controller
+    }
+
+    // A WH-1000XM3 reporting the equalizer as the real headphones do, set to Bass Boost.
+    private func makeXM3EqualizerController() -> SonyHeadphonesController {
+        let controller = beginController(named: "WH-1000XM3")
+        let functions: [UInt8] = [0x15, 0x18, 0x62, 0x23, 0x51]
+        deliver([0x07, 0, UInt8(functions.count)] + functions, to: controller)
+        acknowledgeAll(controller)
+        deliver(capability, to: controller)
+        deliver([0x63, 2, 0], to: controller)
+        acknowledgeAll(controller)
+        deliver(ambient, to: controller)
+        acknowledgeAll(controller)
+        deliver([0x51, 1, 6, 21, 12, 0, 0, 0x10, 0, 0x11, 0, 0x12, 0, 0x13, 0, 0x14, 0, 0x15, 0, 0x16, 0, 0x17, 0,
+                 0xA0, 0, 0xA1, 0, 0xA2, 0], to: controller)
+        deliver([0x53, 1, 0], to: controller)
+        deliver([0x5B, 1, 6, 0x10, 0, 1, 1, 1, 0x90, 1, 3, 0xE8, 1, 9, 0xC4, 1, 0x18, 0x9C, 1, 0x3E, 0x80], to: controller)
+        deliver([0x57, 1, 0x16, 6, 17, 10, 10, 10, 10, 10], to: controller)
+        acknowledgeAll(controller)
+        XCTAssertEqual(controller.deviceModel, .whXM3)
+        XCTAssertEqual(controller.equalizerPreset, .bassBoost)
         return controller
     }
 

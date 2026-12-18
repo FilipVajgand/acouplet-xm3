@@ -189,7 +189,7 @@ final class LDACNativeSession: @unchecked Sendable {
     init(id: UUID, address: String, helpers: Helpers, gain: Double, outputDeviceUID: String? = nil, outputSampleRate: LDACSampleRate? = nil, clock: LDACNativeClockControl? = nil,
          priority: LDACPriorityControl? = nil, configuration: LDACConfiguration = LDACConfiguration(),
          recoveryAttempt: Bool = false, restoringOnly: Bool = false,
-         capturePermissionMode: CapturePermissionMode = .check,
+         capturePermissionMode: CapturePermissionMode = .check, equalizer: String = "off",
          receive: @escaping @MainActor @Sendable (Event) -> Void) {
         self.id = id
         self.receive = receive
@@ -247,6 +247,7 @@ final class LDACNativeSession: @unchecked Sendable {
     func resumeParkedStream() {}
     func allowParkedStart(_ authorization: UUID) {}
     func updateGain(_ gain: Double) {}
+    func updateEqualizer(_ curve: String) {}
     @MainActor
     func updateConfiguration(_ configuration: LDACConfiguration) { SwiftRecord("quality \(configuration.quality.rawValue)") }
 }

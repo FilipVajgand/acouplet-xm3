@@ -7,6 +7,14 @@ import tempfile
 source = (pathlib.Path(__file__).resolve().parents[2] / "Sources/LDACNativeSession.swift").read_text()
 
 fixture = r'''
+// The helper fixtures follow fixed command scripts; live equalizer changes are checked in the session log.
+func readLine() -> String? {
+    while let line = Swift.readLine() {
+        if !line.hasPrefix("eq ") { return line }
+    }
+    return nil
+}
+
 enum PipeSetupCheck {
     nonisolated(unsafe) static var failureCall = 0
     nonisolated(unsafe) static var calls = 0
@@ -244,7 +252,7 @@ extension LDACNativeSession {
     @MainActor
     static func logfreePlaybackCheck(executable: URL, priorityAvailable: Bool, liveRates: Bool = false,
                                      capturePermissionMode: CapturePermissionMode = .check, mediaReadyFault: String? = nil, warmHold: Bool = false, warmExit: String? = nil,
-                                     setupAbort: String? = nil) async throws {
+                                     setupAbort: String? = nil, equalizer: String? = nil) async throws {
         let barrier = FileManager.default.temporaryDirectory.appendingPathComponent("acouplet-capture-barrier-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: barrier, withIntermediateDirectories: false)
         setenv("ACOUPLET_FIXTURE_CAPTURE_BARRIER", barrier.path, 1)
@@ -263,7 +271,9 @@ extension LDACNativeSession {
         let session = LDACNativeSession(id: UUID(), address: "02:00:00:00:00:01",
             helpers: Helpers(fixture: executable), gain: 0.25, outputDeviceUID: liveRates ? "fixture-live-rate" : warmHold ? "fixture-warm-hold" : "fixture-output",
             outputSampleRate: .hz48000,
-            priority: priority.control, capturePermissionMode: capturePermissionMode, receive: { events.values.append($0) })
+            priority: priority.control, capturePermissionMode: capturePermissionMode, equalizer: equalizer ?? "off",
+            receive: { events.values.append($0) })
+        var equalizerChanged = false
         session.start()
         var handedOff = false
         var stopped = false
@@ -287,6 +297,10 @@ extension LDACNativeSession {
             let resumed = events.values.contains {
                 if case let .warmResumed(format) = $0 { return format.sampleRateHz == 48000 }
                 return false
+            }
+            if equalizer != nil, active, !equalizerChanged {
+                session.updateEqualizer("1000=2")
+                equalizerChanged = true
             }
             if warmHold, active, !parkRequested {
                 session.park()
@@ -365,6 +379,16 @@ extension LDACNativeSession {
         }
         let log = try String(contentsOf: session.rawURL!.deletingLastPathComponent().appendingPathComponent("session.log"), encoding: .utf8)
         let ownedMediaEvents = events.values.indices.filter { if case .ownedMediaReady = events.values[$0] { return true }; return false }
+        if let equalizer {
+            guard let launch = log.range(of: "LAUNCH media "), let line = log[launch.upperBound...].split(separator: "\n").first,
+                  line.hasSuffix(" --eq \(equalizer)"), let start = log.range(of: "COMMAND media start live"),
+                  let change = log.range(of: "COMMAND media eq 1000=2"), start.lowerBound < change.lowerBound else {
+                throw ClosureCheckError(description: "The equalizer curve was not given at launch or not sent live after a change")
+            }
+        } else {
+            try require(!log.contains(" --eq ") && !log.contains("COMMAND media eq"),
+                        "A flat equalizer changed how the media helper is launched or controlled")
+        }
         if setupAbort == "after-open-redropped" {
             try require(completion.message != nil && log.contains("CONNECTION_LOST") && log.contains("COMMAND media reset")
                 && !log.contains("COMMAND probe media-ready") && ownedMediaEvents.isEmpty && !session.captureStartSent,
@@ -2208,6 +2232,7 @@ enum LDACSessionClosureCheck {
         try LDACNativeSession.earlyMediaPreparationCheck(executable: executable, cancelled: false)
         print("PASS unopened capture and media helpers clean up after cancellation or connector failure")
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true)
+        try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, equalizer: "bass=3")
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: false, capturePermissionMode: .verified)
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, liveRates: true)
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, warmHold: true)

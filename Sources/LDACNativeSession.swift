@@ -249,6 +249,9 @@ final class LDACNativeSession: @unchecked Sendable {
     private var handoffRequested = false
     private var restoreAudio = true
     private var requestedGain: Double?
+    private var requestedEqualizer: String?
+    private var equalizer: String
+    private var helperEqualizer: String
     private enum WarmPhase { case parking, suspending, held, preparingPrefill, prefilling, awaitingStart, starting, startAccepted, resuming }
     private enum WarmCommand { case park, resume }
     private var warmPhase: WarmPhase?
@@ -353,7 +356,7 @@ final class LDACNativeSession: @unchecked Sendable {
     init(id: UUID, address: String, helpers: Helpers, gain: Double, outputDeviceUID: String? = nil, outputSampleRate: LDACSampleRate? = nil, clock: LDACNativeClockControl? = nil,
          priority: LDACPriorityControl? = nil,
          configuration: LDACConfiguration = LDACConfiguration(), recoveryAttempt: Bool = false, restoringOnly: Bool = false,
-         capturePermissionMode: CapturePermissionMode = .check,
+         capturePermissionMode: CapturePermissionMode = .check, equalizer: String = "off",
          receive: @escaping @MainActor @Sendable (Event) -> Void) {
         self.id = id
         self.address = address
@@ -368,6 +371,8 @@ final class LDACNativeSession: @unchecked Sendable {
         self.capturePermissionMode = capturePermissionMode
         self.priority = priority
         self.gain = gain
+        self.equalizer = equalizer
+        helperEqualizer = equalizer
         self.receive = receive
     }
 
@@ -406,6 +411,12 @@ final class LDACNativeSession: @unchecked Sendable {
 
     func updateConfiguration(_ configuration: LDACConfiguration) {
         lock.withLock { requestedConfiguration = configuration }
+    }
+
+    /// Sets the curve the media helper applies before encoding, in the helper's `eq` format: "off",
+    /// or "bass=DB" and "HZ=DB" bands separated by spaces.
+    func updateEqualizer(_ curve: String) {
+        lock.withLock { requestedEqualizer = curve }
     }
 
     func updateGain(_ gain: Double) {
@@ -875,6 +886,8 @@ final class LDACNativeSession: @unchecked Sendable {
                     throw LDACSessionError(String(localized: "LDAC reported an invalid audio format."))
                 }
                 if !shouldStop { emit(.formatChanged(LDACFormat(sampleRateHz: rate, bitrateKbps: bitrate, channels: 2, sourceSampleRateHz: captureSourceRate))) }
+            } else if line == "EQ_REJECTED" {
+                diagnose("The media helper rejected an equalizer curve; the previous curve stays.", stage: "equalizer")
             } else if let values = LDACChannelGate.captures("^GAIN_APPLIED gain=([0-9.eE+-]+)$", line),
                       let applied = Double(values[0]), applied.isFinite, (0...1).contains(applied) {
                 emit(.gainApplied(applied))
@@ -1498,7 +1511,9 @@ final class LDACNativeSession: @unchecked Sendable {
                 guard pipe(&descriptors) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 pcmRead = descriptors[0]
                 pcmWrite = descriptors[1]
-                try launch("media", executable: helpers.media, arguments: ["--media", "--pcm-fd", "3", "--address", address] + configuration.helperArguments, pcm: pcmRead)
+                try launch("media", executable: helpers.media, arguments: ["--media", "--pcm-fd", "3", "--address", address]
+                    + configuration.helperArguments + (equalizer == "off" ? [] : ["--eq", equalizer]), pcm: pcmRead)
+                helperEqualizer = equalizer
                 Darwin.close(pcmRead)
                 pcmRead = -1
                 try launch("capture", executable: helpers.capture, arguments: ["--stream", "3", "0", "--live-rate", "--await-start"] + captureDeviceArguments, pcm: pcmWrite)
@@ -1559,6 +1574,8 @@ final class LDACNativeSession: @unchecked Sendable {
         lock.lock()
         let changedGain = requestedGain
         requestedGain = nil
+        let changedEqualizer = requestedEqualizer
+        requestedEqualizer = nil
         let requestedWarmCommand = warmCommand
         warmCommand = nil
         let configuration = active && rateChange == nil && warmPhase == nil && requestedWarmCommand == nil ? requestedConfiguration : nil
@@ -1584,6 +1601,11 @@ final class LDACNativeSession: @unchecked Sendable {
         if let changedGain, warmPhase == nil {
             gain = changedGain
             if started && !shouldStop { try send("media", "gain \(gain)") }
+        }
+        if let changedEqualizer { equalizer = changedEqualizer }
+        if started, !shouldStop, warmPhase == nil, children["media"] != nil, equalizer != helperEqualizer {
+            try send("media", "eq \(equalizer)")
+            helperEqualizer = equalizer
         }
         if shouldStop {
             do { try settleClockBeforeRelease() }

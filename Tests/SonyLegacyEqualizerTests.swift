@@ -2,6 +2,14 @@ import XCTest
 @testable import Acouplet
 
 final class SonyLegacyEqualizerTests: XCTestCase {
+    func testLDACEqualizerCommandGivesEachBandInDecibels() {
+        XCTAssertEqual(EqualizerSettings(clearBass: 7, bands: [0, 0, 0, 0, 0]).ldacEqualizerCommand,
+                       "bass=7 400=0 1000=0 2500=0 6300=0 16000=0")
+        XCTAssertEqual(EqualizerSettings(clearBass: -1, bands: [0, 5, 7, 7, 9]).ldacEqualizerCommand,
+                       "bass=-1 400=0 1000=5 2500=7 6300=7 16000=9")
+        XCTAssertEqual(EqualizerSettings.flat.ldacEqualizerCommand, "off")
+    }
+
     func testLegacyPresetsAndFullCurvesKeepDistinctWireContracts() throws {
         for type: UInt8 in [1, 3] {
             var equalizer = SonyEqualizer(supportedFunctions: [type == 1 ? 0x51 : 0x53], generation: .v1)

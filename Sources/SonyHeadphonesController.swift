@@ -381,6 +381,16 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     @Published private(set) var equalizer = SonyEqualizer()
     var equalizerPreset: EqualizerPreset? { equalizer.presetID.flatMap(EqualizerPreset.init(rawValue:)) }
     @Published private(set) var customEqualizer = EqualizerSettings.flat
+    /// While Acouplet streams LDAC to headphones that switch their own equalizer off for LDAC, the
+    /// selection Acouplet applies to the audio instead, as the headphones would report it: the preset,
+    /// the level count, then the levels.
+    @Published private var ldacEqualizerReport: [UInt8]?
+    private var isStreamingLDAC = false
+    private var learnedEqualizerLevels: [UInt8: [UInt8]] = [:]
+    private var pendingEqualizerRestore: [UInt8]?
+    private var pendingManualEqualizerRestore: [UInt8]?
+    private var equalizerRestoreWork: DispatchWorkItem?
+    var ldacEqualizerRestoreDelay: TimeInterval = 2
     @Published private(set) var equalizerReadbackID: UUID?
     @Published private var requestedEqualizerPayload: [UInt8]?
     private var requestedEqualizerULTModeChange = false
@@ -5389,6 +5399,13 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     }
 
     func setEqualizerPreset(_ preset: UInt8) {
+        if ldacEqualizerReport != nil {
+            guard equalizer.presetPayload(preset) != nil, let levels = equalizerLevels(for: preset) else { return }
+            applyLDACEqualizer([preset, UInt8(levels.count)] + levels)
+            return
+        }
+        pendingEqualizerRestore = nil
+        pendingManualEqualizerRestore = nil
         if equalizer.supportsULT, isEqualizerUpdatePending || pendingChanges[.equalizerReadback] != nil { return }
         guard let payload = equalizer.presetPayload(preset) else { return }
         queueEqualizer(payload, debounce: false)
@@ -7326,6 +7343,13 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     }
 
     func setCustomEqualizer(_ settings: EqualizerSettings) {
+        if ldacEqualizerReport != nil {
+            guard let payload = equalizer.settingsPayload(settings) else { return }
+            applyLDACEqualizer([EqualizerPreset.manual.rawValue] + payload.dropFirst(3))
+            return
+        }
+        pendingEqualizerRestore = nil
+        pendingManualEqualizerRestore = nil
         guard !isULTEqualizerSelectionPending else { return }
         guard let payload = equalizer.settingsPayload(settings) else {
             if isReady { settingErrors[.equalizer] = String(localized: "This equalizer layout is not available on the headphones.") }
@@ -12634,8 +12658,116 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         lowBatteryReadings = readings
     }
 
+    // MARK: Equalizer during LDAC
+
+    /// Whether Acouplet applies the equalizer itself while it streams LDAC: the WH-1000XM3 switches
+    /// its own equalizer off for LDAC.
+    var appliesEqualizerDuringLDAC: Bool {
+        deviceModel == .whXM3 && equalizer.generation == .v1
+            && equalizer.flatSettings?.layout == SonyEqualizerBand.legacy
+    }
+
+    /// The curve for the LDAC media helper while Acouplet applies the equalizer, otherwise nil.
+    var ldacEqualizerCurve: String? {
+        guard ldacEqualizerReport != nil else { return nil }
+        return equalizer.settings?.ldacEqualizerCommand ?? "off"
+    }
+
+    /// Whether a preset can be chosen now. During LDAC that needs its curve, which the headphones
+    /// don't report then: Acouplet knows the WH-1000XM3's presets, and learns others when the
+    /// headphones report them outside LDAC.
+    func equalizerPresetIsAvailable(_ preset: UInt8) -> Bool {
+        ldacEqualizerReport == nil || equalizerLevels(for: preset) != nil
+    }
+
+    /// Called by LDAC when it starts and stops streaming to these headphones.
+    func setLDACStreaming(_ streaming: Bool) {
+        guard streaming != isStreamingLDAC else { return }
+        isStreamingLDAC = streaming
+        if streaming {
+            equalizerRestoreWork?.cancel()
+            equalizerRestoreWork = nil
+            engageLDACEqualizer()
+            return
+        }
+        guard let report = ldacEqualizerReport else { return }
+        ldacEqualizerReport = nil
+        pendingEqualizerRestore = report
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.equalizerRestoreWork = nil
+                self.restoreEqualizerAfterLDAC()
+            }
+        }
+        equalizerRestoreWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + ldacEqualizerRestoreDelay, execute: work)
+    }
+
+    private func engageLDACEqualizer() {
+        guard isStreamingLDAC, ldacEqualizerReport == nil, appliesEqualizerDuringLDAC,
+              let preset = pendingEqualizerRestore?.first ?? equalizer.presetID else { return }
+        let levels = pendingEqualizerRestore.map { Array($0.dropFirst(2)) }
+            ?? equalizer.rawValues ?? equalizerLevels(for: preset) ?? []
+        pendingEqualizerRestore = nil
+        pendingManualEqualizerRestore = nil
+        applyLDACEqualizer([preset, UInt8(levels.count)] + levels)
+        Self.logger.info("Equalizer applied by Acouplet during LDAC; preset=\(String(format: "%02X", preset), privacy: .public)")
+    }
+
+    private func equalizerLevels(for preset: UInt8) -> [UInt8]? {
+        if let levels = learnedEqualizerLevels[preset] ?? SonyEqualizer.whXM3PresetLevels[preset] { return levels }
+        guard preset == EqualizerPreset.manual.rawValue, let flat = equalizer.flatSettings else { return nil }
+        let center = UInt8((Int(flat.levelSteps) - 1) / 2)
+        return Array(repeating: center, count: flat.layout.count)
+    }
+
+    private func applyLDACEqualizer(_ report: [UInt8]) {
+        guard let inquiryType = equalizer.inquiryType else { return }
+        ldacEqualizerReport = report
+        parseEqualizer([0x59, inquiryType] + report)
+    }
+
+    private func equalizerReportParsed(_ payload: [UInt8]) {
+        guard payload[0] == 0x57 || payload[0] == 0x59, ldacEqualizerReport == nil else { return }
+        if let preset = equalizer.presetID, let levels = equalizer.rawValues, learnedEqualizerLevels[preset] != levels,
+           !isStreamingLDAC {
+            learnedEqualizerLevels[preset] = levels
+            Self.logger.info("Equalizer curve learned; preset=\(String(format: "%02X", preset), privacy: .public) levels=\(levels.map(String.init).joined(separator: " "), privacy: .public)")
+        }
+        if isStreamingLDAC {
+            engageLDACEqualizer()
+        } else if let levels = pendingManualEqualizerRestore, equalizer.presetID == EqualizerPreset.manual.rawValue {
+            pendingManualEqualizerRestore = nil
+            if equalizer.rawValues != levels, var settings = equalizer.flatSettings {
+                let center = (Int(settings.levelSteps) - 1) / 2
+                settings.values = levels.map { Int($0) - center }
+                setCustomEqualizer(settings)
+            }
+        } else if equalizerRestoreWork == nil, pendingEqualizerRestore != nil {
+            restoreEqualizerAfterLDAC()
+        }
+    }
+
+    // Puts the selection Acouplet applied during LDAC back on the headphones, so they keep it outside
+    // LDAC. The shown state still holds that selection, not what the headphones have, so the preset is
+    // always sent. A manual curve needs Manual selected first, then the curve once Manual is reported.
+    private func restoreEqualizerAfterLDAC() {
+        guard !isStreamingLDAC, let report = pendingEqualizerRestore, isReady, equalizer.canSelectPreset else { return }
+        let preset = report[0], levels = Array(report.dropFirst(2))
+        pendingEqualizerRestore = nil
+        setEqualizerPreset(preset)
+        if preset == EqualizerPreset.manual.rawValue, !levels.isEmpty { pendingManualEqualizerRestore = levels }
+    }
+
     private func parseEqualizer(_ payload: [UInt8]) {
         guard payload.count >= 2, payload[1] == equalizer.inquiryType else { return }
+        var payload = payload
+        if let ldacEqualizerReport, payload[0] == 0x57 || payload[0] == 0x59 {
+            // The headphones report their equalizer as off during LDAC; show what Acouplet applies instead.
+            payload = Array(payload.prefix(2)) + ldacEqualizerReport
+        }
+        defer { equalizerReportParsed(payload) }
         var updated = equalizer
         guard updated.update(payload) else { return }
         let read = payload[0] == 0x57 && equalizerRead?.transmitted == true ? equalizerRead : nil

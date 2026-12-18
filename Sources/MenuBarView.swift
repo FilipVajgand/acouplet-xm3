@@ -776,6 +776,7 @@ struct MenuBarView: View {
                     }
                     ForEach(presets) { preset in
                         Text(preset.title).tag(Optional(preset.id))
+                            .disabled(!headphones.equalizerPresetIsAvailable(preset.id))
                     }
                 }
                 .pickerStyle(.menu)

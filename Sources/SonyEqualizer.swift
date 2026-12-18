@@ -900,3 +900,32 @@ struct SonyEqualizer: Equatable, Sendable {
         return true
     }
 }
+
+extension EqualizerSettings {
+    /// The curve in the LDAC media helper's `eq` format, one level step per dB: "off" when flat,
+    /// otherwise "bass=DB" for Clear Bass and "HZ=DB" for each band.
+    var ldacEqualizerCommand: String {
+        guard values.contains(where: { $0 != 0 }) else { return "off" }
+        return zip(layout, values).compactMap { band, value in
+            if band == .clearBass { return "bass=\(value)" }
+            return band.frequency.map { "\($0)=\(value)" }
+        }.joined(separator: " ")
+    }
+}
+
+extension SonyEqualizer {
+    /// The WH-1000XM3's preset curves as the headphones report them (Clear Bass, then 400 Hz to 16 kHz,
+    /// with 10 as 0 dB). During LDAC the headphones report every preset as off, so Acouplet needs these
+    /// to apply a preset itself.
+    static let whXM3PresetLevels: [UInt8: [UInt8]] = [
+        0x00: [10, 10, 10, 10, 10, 10],
+        0x10: [9, 10, 15, 17, 17, 19],
+        0x11: [18, 9, 11, 10, 13, 15],
+        0x12: [7, 9, 8, 7, 6, 4],
+        0x13: [1, 7, 9, 7, 5, 2],
+        0x14: [10, 16, 14, 12, 13, 9],
+        0x15: [10, 10, 10, 12, 16, 20],
+        0x16: [17, 10, 10, 10, 10, 10],
+        0x17: [0, 14, 13, 11, 12, 0],
+    ]
+}

@@ -21,7 +21,9 @@ final class LDACController: ObservableObject {
     @Published private(set) var targetAddress: String?
     private(set) var menuBarControlOrigin: (controller: ObjectIdentifier, session: UInt64)?
     private(set) var menuBarControlsAtHandoff: MenuBarHeadphoneControls?
-    @Published private(set) var isSessionRunning = false
+    @Published private(set) var isSessionRunning = false {
+        didSet { if oldValue != isSessionRunning { headphones?.setLDACStreaming(isSessionRunning) } }
+    }
     @Published private(set) var isRecovering = false
     @Published private(set) var audioCaptureAccess: LDACAudioCaptureAccess = .unchecked
     @Published private(set) var sampleRateChangeError: String?
@@ -65,7 +67,14 @@ final class LDACController: ObservableObject {
     private var requestedConfiguration = LDACConfiguration()
     private var nativeOutput: LDACOwnerOutput?
     private var outputID: UUID?
-    private var headphones: SonyHeadphonesController?
+    private var headphones: SonyHeadphonesController? {
+        didSet {
+            guard oldValue !== headphones else { return }
+            oldValue?.setLDACStreaming(false)
+            headphones?.setLDACStreaming(isSessionRunning)
+        }
+    }
+    private var sentEqualizerCurve: String?
     private var controlObservation: AnyCancellable?
     private enum PhoneHandoffPhase { case suspending, yieldingOutput, held, selectingOutput, restarting, confirmingVolume }
     private var phoneHandoff: (peer: String, session: UInt64, generation: UInt64, confirmed: Bool, returned: Bool, phase: PhoneHandoffPhase)?
@@ -1280,6 +1289,8 @@ final class LDACController: ObservableObject {
             }
         }
         self.session = session
+        sentEqualizerCurve = nil
+        forwardEqualizerCurve()
         session.start()
     }
 
@@ -1698,8 +1709,18 @@ final class LDACController: ObservableObject {
         if readinessTask == nil { waitForControls(address, rebinding: true) }
     }
 
+    // Headphones that switch their own equalizer off for LDAC hand Acouplet the curve to apply instead.
+    private func forwardEqualizerCurve() {
+        let curve = headphones?.ldacEqualizerCurve ?? "off"
+        guard let session, curve != sentEqualizerCurve else { return }
+        sentEqualizerCurve = curve
+        record("equalizer", reason: curve)
+        session.updateEqualizer(curve)
+    }
+
     private func controlsChanged() {
         guard state != .stopping else { return }
+        forwardEqualizerCurve()
         if let request = connectionModeRestoreID, let headphones,
            headphones.lastConnectionModeChangeID != request
             || (connectionModeConfirmed && headphones.connectionMode != nil && headphones.connectionMode != .soundQuality) {

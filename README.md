@@ -35,6 +35,9 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
 - Setting the LDAC stream up again on the spot when the headphones abort it
   mid-setup, for example while macOS connects its own audio to them at the
   same moment, instead of disconnecting and reconnecting them.
+- Applying the WH-1000XM3 equalizer to LDAC audio in Acouplet, since the
+  headphones turn their own equalizer off for LDAC. The chosen preset or custom
+  curve is put back on the headphones when LDAC stops.
 - No automatic updates, since the upstream update feed would replace this
   build.
 

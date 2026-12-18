@@ -25,6 +25,7 @@ private enum LDACOwnerCommand: Codable, Sendable {
     case resumeParkedStream
     case allowParkedStart(UUID)
     case gain(Double)
+    case equalizer(String)
     case configuration(LDACConfiguration)
     case release(disconnected: Bool, restoreHeadphoneOutput: Bool)
     case restore(LDACRouteRecovery, restoreHeadphoneOutput: Bool)
@@ -387,6 +388,7 @@ final class LDACOwnerSession {
     func resumeParkedStream() { output.send(.resumeParkedStream) }
     func allowParkedStart(_ authorization: UUID) { output.send(.allowParkedStart(authorization)) }
     func updateGain(_ gain: Double) { output.send(.gain(gain)) }
+    func updateEqualizer(_ curve: String) { output.send(.equalizer(curve)) }
     func updateConfiguration(_ configuration: LDACConfiguration) { output.send(.configuration(configuration)) }
 }
 
@@ -427,6 +429,7 @@ enum LDACOwnerWorker {
         private var claimTask: Task<Void, Never>?
         private var permissionCheck: LDACNativeSession?
         private var verifiedCaptureRate: LDACSampleRate?
+        private var equalizerCurve = "off"
         private var startCancelled = false
         private var parentEnded = false
         private var releasing = false
@@ -595,7 +598,8 @@ enum LDACOwnerWorker {
                     let session = LDACNativeSession(id: id, address: address, helpers: .init(bundle: .main), gain: 0,
                         outputDeviceUID: LDACNativeOutput.uid, outputSampleRate: output?.routeRecovery.sampleRate, clock: clock,
                         priority: restore ? nil : priority, configuration: configuration,
-                        recoveryAttempt: recovery, restoringOnly: restore, capturePermissionMode: capturePermissionMode) { [weak self] event in
+                        recoveryAttempt: recovery, restoringOnly: restore, capturePermissionMode: capturePermissionMode,
+                        equalizer: equalizerCurve) { [weak self] event in
                         guard let self, self.session?.id == id else { return }
                         if case .formatChanged = event, let output = self.output {
                             self.send(.recovery(output.routeRecovery))
@@ -620,6 +624,9 @@ enum LDACOwnerWorker {
                 case .resumeParkedStream: session?.resumeParkedStream()
                 case let .allowParkedStart(authorization): session?.allowParkedStart(authorization)
                 case let .gain(gain): session?.updateGain(gain)
+                case let .equalizer(curve):
+                    equalizerCurve = curve
+                    session?.updateEqualizer(curve)
                 case let .configuration(configuration): session?.updateConfiguration(configuration)
                 case let .restore(recovery, restoreHeadphoneOutput):
                     guard output == nil else { throw LDACOwnerError(message: String(localized: "LDAC did not stop completely.")) }
