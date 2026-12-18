@@ -19339,6 +19339,23 @@
         }
       }
     },
+    "Copyright © 2026 Filip Vajgand": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copyright © 2026 Filip Vajgand"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telif hakkı © 2026 Filip Vajgand"
+          }
+        }
+      }
+    },
     "LDAC needs an audio driver. Install it, then restart your Mac.": {
       "extractionState": "manual",
       "localizations": {

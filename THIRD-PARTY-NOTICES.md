@@ -1,17 +1,20 @@
 # Third-party notices
 
-## Upstream application
+## Upstream applications
 
-Acouplet is built upon [Maadlou/xm5-control-macos](https://github.com/Maadlou/xm5-control-macos),
-Copyright (c) 2026 Mohamed Emad. The MIT license is included in `LICENSE`.
+Acouplet XM3 is a fork of [Acouplet](https://github.com/baglayan/acouplet),
+Copyright (c) 2026 Meriç Bağlayan. Acouplet is built upon
+[Maadlou/xm5-control-macos](https://github.com/Maadlou/xm5-control-macos),
+Copyright (c) 2026 Mohamed Emad. Both are under the MIT license included in
+`LICENSE`.
 
 ## Sony artwork and trademarks
 
 Sony product photographs, where included, are © Sony Corporation and are not
 covered by the application's MIT license.
 
-Sony and its product names are trademarks of Sony Corporation. Acouplet is
-an independent project and is not endorsed by Sony or Apple.
+Sony and its product names are trademarks of Sony Corporation. Acouplet XM3
+is an independent project and is not endorsed by Sony or Apple.
 
 ## SonyBridge
 
@@ -42,13 +45,13 @@ SOFTWARE.
 
 ## Sparkle
 
-Acouplet uses [Sparkle 2.10.0](https://sparkle-project.org),
+Acouplet XM3 includes [Sparkle 2.10.0](https://sparkle-project.org),
 licensed under the MIT license. Its copyright notices, license and bundled
 component notices are included in `Sparkle-LICENSE.txt`.
 
 ## LDAC encoder
 
-Acouplet uses Sony Corporation's LDAC encoder from
+Acouplet XM3 uses Sony Corporation's LDAC encoder from
 [AOSP platform/external/libldac](https://android.googlesource.com/platform/external/libldac/+/eeee1a3f5f8df1282e3a6d297085885fd886737b/),
 revision `eeee1a3f5f8df1282e3a6d297085885fd886737b`,
 Copyright (C) 2003–2017 Sony Corporation, under the Apache License 2.0.

@@ -118,26 +118,32 @@ private struct AppAboutView: View {
                 .scaledToFit()
                 .frame(width: 64, height: 64)
                 .accessibilityHidden(true)
-            Text("Acouplet").font(.title2.bold())
+            Text(verbatim: "Acouplet XM3").font(.title2.bold())
             if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                 Text("Version \(version)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("about.version")
             }
-            Text("Copyright © 2026 Meriç Bağlayan")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .accessibilityIdentifier("about.copyright")
-            Link("GitHub Repository", destination: URL(string: "https://github.com/baglayan/acouplet")!)
+            VStack(spacing: 2) {
+                Text("Copyright © 2026 Meriç Bağlayan")
+                    .accessibilityIdentifier("about.copyright")
+                Text("Copyright © 2026 Filip Vajgand")
+                    .accessibilityIdentifier("about.forkCopyright")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            Link("GitHub Repository", destination: URL(string: "https://github.com/FilipVajgand/acouplet-xm3")!)
                 .font(.caption)
                 .accessibilityIdentifier("about.repository")
             #if ACOUPLET_SPARKLE
-            Button("Check for Updates…") { updater.checkForUpdates() }
-                .disabled(!updater.canCheckForUpdates)
-                .padding(.top, 8)
-                .accessibilityIdentifier("about.checkForUpdates")
+            if AppUpdater.isEnabled {
+                Button("Check for Updates…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheckForUpdates)
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("about.checkForUpdates")
+            }
             #endif
             HStack {
                 Button("License") { openWindow(id: "license") }
