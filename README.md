@@ -30,6 +30,8 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
   reading expires.
 - Keeping Acouplet running after an update is installed, instead of leaving it
   closed until the next login.
+- Switching noise control modes on the WH-1000XM3, which acknowledged the
+  previous command without applying it and left the controls locked.
 - No automatic updates, since the upstream update feed would replace this
   build.
 

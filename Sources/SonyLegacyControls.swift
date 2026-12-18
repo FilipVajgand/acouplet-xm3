@@ -462,7 +462,7 @@ struct SonyLegacyControls: Equatable, Sendable {
         if wearingControl.queryPayloads.contains(payload) || wearingControl.acceptsSetPayload(payload) { return true }
         if automaticPowerOff?.queryPayloads.contains(payload) == true || automaticPowerOff?.acceptsSetPayload(payload) == true { return true }
         guard payload.first == 0x68, let state = SonyLegacyNoiseState(payload: payload),
-              state.effect <= 1, canSetNoiseControl else { return false }
+              state.effect <= 1 || state.effect == 0x11, canSetNoiseControl else { return false }
         return validatedMode(state) != nil
     }
 
@@ -481,7 +481,9 @@ struct SonyLegacyControls: Equatable, Sendable {
         case .off: return nil
         }
         if mode == .ambient, !range.contains(ambientLevel) { return nil }
-        return [0x68, 0x02, 0x01, capability.noiseType, noiseValue, capability.ambientType,
+        // 0x11 asks the headphones to apply the change. The WH-1000XM3 acknowledges 0x01 but keeps its
+        // current mode, then reports its state with 0x01 either way.
+        return [0x68, 0x02, 0x11, capability.noiseType, noiseValue, capability.ambientType,
                 focusOnVoice ? 1 : 0, mode == .ambient ? UInt8(ambientLevel) : 0]
     }
 

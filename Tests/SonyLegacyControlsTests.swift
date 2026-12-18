@@ -27,9 +27,9 @@ final class SonyLegacyControlsTests: XCTestCase {
         XCTAssertTrue(controls.update([0x63, 0x02, 0]))
         XCTAssertTrue(controls.canSetNoiseControl)
         XCTAssertEqual(controls.noiseState?.mode, .ambient)
-        XCTAssertEqual(controls.noiseControlPayload(mode: .anc, ambientLevel: 12, focusOnVoice: false), [0x68, 2, 1, 2, 2, 1, 0, 0])
-        XCTAssertEqual(controls.noiseControlPayload(mode: .wind, ambientLevel: 12, focusOnVoice: false), [0x68, 2, 1, 2, 1, 1, 0, 0])
-        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 15, focusOnVoice: true), [0x68, 2, 1, 2, 0, 1, 1, 15])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .anc, ambientLevel: 12, focusOnVoice: false), [0x68, 2, 0x11, 2, 2, 1, 0, 0])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .wind, ambientLevel: 12, focusOnVoice: false), [0x68, 2, 0x11, 2, 1, 1, 0, 0])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 15, focusOnVoice: true), [0x68, 2, 0x11, 2, 0, 1, 1, 15])
         XCTAssertNil(controls.noiseControlPayload(mode: .ambient, ambientLevel: 16, focusOnVoice: true))
         XCTAssertNil(controls.noiseControlPayload(mode: .ambient, ambientLevel: 0, focusOnVoice: false))
         XCTAssertEqual(controls.noiseControlPayload(mode: .off, ambientLevel: 0, focusOnVoice: false), [0x68, 2, 0, 2, 0, 1, 0, 12])
@@ -61,7 +61,7 @@ final class SonyLegacyControlsTests: XCTestCase {
         XCTAssertTrue(controls.update([0x63, 2, 0]))
         XCTAssertTrue(controls.update([0x67, 2, 1, 0, 1, 0, 0, 0]))
         XCTAssertEqual(controls.noiseState?.mode, .anc)
-        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 1, focusOnVoice: false), [0x68, 2, 1, 0, 0, 0, 0, 1])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 1, focusOnVoice: false), [0x68, 2, 0x11, 0, 0, 0, 0, 1])
         XCTAssertNil(controls.noiseControlPayload(mode: .wind, ambientLevel: 1, focusOnVoice: false))
         XCTAssertNil(controls.noiseControlPayload(mode: .ambient, ambientLevel: 1, focusOnVoice: true))
         XCTAssertNil(controls.noiseControlPayload(mode: .ambient, ambientLevel: 2, focusOnVoice: false))
@@ -509,9 +509,9 @@ final class SonyLegacyControllerTests: XCTestCase {
         XCTAssertTrue(controls.update([0x67, 2, 1, 2, 2, 1, 0, 0]))
         XCTAssertEqual(controls.noiseState?.mode, .anc)
         XCTAssertTrue(controls.canSetNoiseControl)
-        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 15, focusOnVoice: true), [0x68, 2, 1, 2, 0, 1, 1, 0x0F])
-        XCTAssertEqual(controls.noiseControlPayload(mode: .wind, ambientLevel: 10, focusOnVoice: false), [0x68, 2, 1, 2, 1, 1, 0, 0])
-        XCTAssertEqual(controls.noiseControlPayload(mode: .anc, ambientLevel: 10, focusOnVoice: false), [0x68, 2, 1, 2, 2, 1, 0, 0])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .ambient, ambientLevel: 15, focusOnVoice: true), [0x68, 2, 0x11, 2, 0, 1, 1, 0x0F])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .wind, ambientLevel: 10, focusOnVoice: false), [0x68, 2, 0x11, 2, 1, 1, 0, 0])
+        XCTAssertEqual(controls.noiseControlPayload(mode: .anc, ambientLevel: 10, focusOnVoice: false), [0x68, 2, 0x11, 2, 2, 1, 0, 0])
         for (reply, mode, focus) in [([UInt8]([0x69, 2, 1, 2, 0, 1, 1, 0x0F]), NoiseControlMode.ambient, true),
                                      ([0x69, 2, 1, 2, 1, 1, 0, 0], .wind, false),
                                      ([0x69, 2, 0, 2, 1, 1, 0, 0], .off, false)] {
@@ -562,7 +562,7 @@ final class SonyLegacyControllerTests: XCTestCase {
         controller.setNoiseControl(.ambient)
         acknowledgeAll(controller)
         XCTAssertTrue(controller.simulatedTransmittedFrames.dropFirst(sentBefore).contains {
-            $0.type == 0x0C && $0.payload == [0x68, 2, 1, 2, 0, 1, 0, 0x0A]
+            $0.type == 0x0C && $0.payload == [0x68, 2, 0x11, 2, 0, 1, 0, 0x0A]
         })
         deliver([0x69, 2, 1, 2, 0, 1, 0, 0x0A], to: controller)
         acknowledgeAll(controller)
@@ -635,7 +635,7 @@ final class SonyLegacyControllerTests: XCTestCase {
         XCTAssertTrue(controller.canChangeNoiseControl)
         XCTAssertFalse(controller.canApplyNoisePreset(mode: .ambient, ambientLevel: 12, focusOnVoice: false))
         controller.setNoiseControl(.ambient)
-        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x68, 2, 1, 0, 0, 0, 0, 1])
+        XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x68, 2, 0x11, 0, 0, 0, 0, 1])
     }
 
     func testNoiseConfirmationRequiresTransmissionAndTerminalExactTuple() throws {
@@ -644,7 +644,7 @@ final class SonyLegacyControllerTests: XCTestCase {
         controller.defersSimulatedWrites = true
         controller.setNoiseControl(.anc)
         let payload = try XCTUnwrap(controller.simulatedPendingFrame?.payload)
-        XCTAssertEqual(payload, [0x68, 2, 1, 2, 2, 1, 0, 0])
+        XCTAssertEqual(payload, [0x68, 2, 0x11, 2, 2, 1, 0, 0])
         controller.defersSimulatedWrites = false
         deliver([0x69] + payload.dropFirst(), to: controller)
         XCTAssertNotNil(controller.pendingChanges[.noiseControl])

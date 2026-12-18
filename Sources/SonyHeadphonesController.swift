@@ -2255,7 +2255,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         }
         noiseControlMode = noiseMode
         if let payload = legacyControls?.noiseControlPayload(mode: noiseMode, ambientLevel: ambientLevel, focusOnVoice: false) {
-            legacyControls?.update([0x69] + payload.dropFirst())
+            legacyControls?.update([0x69, payload[1], payload[2] == 0 ? 0 : 1] + payload.dropFirst(3))
         }
         if CommandLine.arguments.contains("--gallery-control-timeout") { fail(String(localized: "The headphones did not respond.")) }
         if model == .wfXM5, CommandLine.arguments.contains("--finder-worn") || CommandLine.arguments.contains("--finder-no-wear-sensor") {
