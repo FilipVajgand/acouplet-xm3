@@ -296,6 +296,12 @@ final class LDACNativeSession: @unchecked Sendable {
     private var preparedSent = false
     private var mediaReady: (cid: Int, mtu: Int)?
     private var readySent = false
+    /// The headphones aborted the stream while it was being set up, and the probe sets it up again once.
+    private var setupRetry = false
+    private var mediaOpenSent = false
+    /// The media channel opened for the aborted setup, until the media helper confirms it dropped it.
+    private var abortedMediaChannel = false
+    private var mediaResetSent = false
     private var captureStartSent = false
     private var captureReady = false
     private var pcmReady = false
@@ -645,11 +651,16 @@ final class LDACNativeSession: @unchecked Sendable {
             if let signalCID = signalingGate.cid, signalCID == mediaGate.cid {
                 throw LDACSessionError("The signaling and media helpers reported the same owned channel.")
             }
-            if !shouldStop, line.hasPrefix("OWNED_CLOSED ") {
+            // The headphones close the media channel of a stream they aborted during setup. The probe
+            // sets the stream up again, so that channel ending is part of the retry.
+            let droppedBySetupRetry = source == "media" && abortedMediaChannel && mediaReady == nil
+                && (line.hasPrefix("OWNED_CLOSED ") || line.hasPrefix("NOT_READY "))
+            if !shouldStop, !droppedBySetupRetry, line.hasPrefix("OWNED_CLOSED ") {
                 if warmHandoffInProgress { stop(restoreAudio: false) }
                 else { connectionLost("The LDAC Bluetooth connection ended.") }
             }
-            if !shouldStop, line.hasPrefix("NO_OPEN ") || line.hasPrefix("NO_PLAYBACK ") || line.hasPrefix("PARSE_REJECT ") || line.hasPrefix("NOT_READY ") {
+            if !shouldStop, !droppedBySetupRetry,
+               line.hasPrefix("NO_OPEN ") || line.hasPrefix("NO_PLAYBACK ") || line.hasPrefix("PARSE_REJECT ") || line.hasPrefix("NOT_READY ") {
                 fail("Bluetooth could not open the LDAC audio connection. Try LDAC again.")
             }
         }
@@ -764,6 +775,27 @@ final class LDACNativeSession: @unchecked Sendable {
                     sinkRateMask = mask
                 }
                 try send("media", "open")
+                mediaOpenSent = true
+            } else if line == "SETUP_ABORTED_BY_PEER" && !shouldStop {
+                guard preparedSent, !setupRetry, !startAccepted else {
+                    throw LDACSessionError("LDAC reported an aborted stream setup outside setup.")
+                }
+                setupRetry = true
+                abortedMediaChannel = mediaOpenSent
+                deadline = DispatchTime.now() + 30
+                diagnose("headphones aborted the stream setup; setting it up again", stage: "media")
+            } else if line.hasPrefix("MEDIA_RESET_REQUIRED ") && !shouldStop {
+                guard abortedMediaChannel, !mediaResetSent else { throw LDACSessionError("LDAC requested an unexpected media reset.") }
+                if mediaReady != nil || captureStartSent || children["media"]?.status != nil {
+                    // The media channel already carried audio setup; only a new session can replace it.
+                    connectionLost("The LDAC Bluetooth connection ended.")
+                } else {
+                    try send("media", "reset")
+                    mediaResetSent = true
+                }
+            } else if line == "SETUP_RETRY" && !shouldStop {
+                guard setupRetry else { throw LDACSessionError("LDAC retried a stream setup that was not aborted.") }
+                diagnose("stream setup retried", stage: "media")
             } else if line.hasPrefix("START_ACCEPTED") && !shouldStop {
                 guard readySent, !startAccepted, !mediaCloseSent else { throw LDACSessionError("LDAC Start arrived without independent live media readiness.") }
                 startAccepted = true
@@ -798,7 +830,13 @@ final class LDACNativeSession: @unchecked Sendable {
             if let timing = Self.senderTimingSummary(line) { lastSenderTiming = timing }
             if line == "PCM_STOP_READY started=0", mediaStopSent, !started, shouldStop { mediaStopReady = true }
             if line == "MEDIA_PREPARED" { mediaPrepared = true }
-            if line.hasPrefix("READY ") {
+            if line == "MEDIA_RESET" && !shouldStop {
+                guard mediaResetSent, mediaReady == nil else { throw LDACSessionError("The media helper reported an unexpected reset.") }
+                mediaGate = LDACChannelGate()
+                mediaResetSent = false
+                abortedMediaChannel = false
+                try send("probe", "media-reset")
+            } else if line.hasPrefix("READY ") {
                 guard mediaReady == nil,
                       let values = LDACChannelGate.captures("^READY CID=([0-9A-Fa-f]+) outgoingMTU=([0-9]+) ", line),
                       let cid = Int(values[0], radix: 16), let mtu = Int(values[1]),

@@ -25,6 +25,7 @@ python_checks = (
     'Helpers/LDAC/LDACControllerVolumeCheck.py',
     'Helpers/LDAC/LDACNativeOutputRestoreCheck.py',
     'Helpers/LDAC/LDACSessionClosureCheck.py',
+    'Helpers/LDAC/LDACSetupAbortRetryCheck.py',
     'Helpers/LDAC/LDACCaptureStartupCheck.py',
     'Helpers/LDAC/LDACCaptureRecoveryCheck.py',
     'Helpers/LDAC/LDACConnectionOwnershipCheck.py',

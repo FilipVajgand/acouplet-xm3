@@ -248,6 +248,8 @@ static int Parse(const uint8_t *bytes, NSUInteger length, uint8_t transaction, u
 @property BOOL configured;
 @property BOOL streamOpened;
 @property BOOL peerStopped;
+@property BOOL setupRetryAvailable;
+@property BOOL peerAbortedSetup;
 @property BOOL delayReporting;
 @property BOOL lastRejected;
 @property BOOL suspended;
@@ -499,7 +501,10 @@ static BOOL HandlePeerCommand(DirectPlaybackProbe *probe, NSData *packet) {
     if (!SendSignal(probe, reply)) return NO;
     if (bytes[1] == 13 && packet.length == 5 && (((const uint8_t *)reply.bytes)[0] & 3) == 2)
         printf("DELAY_REPORT value=%u units=0.1ms\n", (bytes[3] << 8) | bytes[4]);
-    if (probe.peerStopped) printf("STREAM_CLOSED peerSignal=%02X\n", bytes[1]);
+    if (probe.peerStopped && bytes[1] == 10 && probe.setupRetryAvailable && !probe.peerAbortedSetup) {
+        probe.peerAbortedSetup = YES;
+        printf("SETUP_ABORTED_BY_PEER\n");
+    } else if (probe.peerStopped) printf("STREAM_CLOSED peerSignal=%02X\n", bytes[1]);
     return YES;
 }
 
@@ -591,8 +596,9 @@ static NSData *AwaitResponse(DirectPlaybackProbe *probe, uint8_t transaction, ui
                transaction, signal, reply.length, probe.realCID);
         return reply;
     }
-    printf("RESPONSE_FAILED transaction=%u signal=%02X rejected=%d framing_unconfirmed=1\n",
-           transaction, signal, probe.lastRejected);
+    if (!probe.peerAbortedSetup)
+        printf("RESPONSE_FAILED transaction=%u signal=%02X rejected=%d framing_unconfirmed=1\n",
+               transaction, signal, probe.lastRejected);
     return nil;
 }
 
@@ -641,7 +647,7 @@ static BOOL VerifyConfiguration(DirectPlaybackProbe *probe, uint8_t *transaction
         }
         matches = found;
     }
-    if (!matches) printf("CONFIGURATION_VERIFICATION_FAILED\n");
+    if (!matches && !probe.peerAbortedSetup) printf("CONFIGURATION_VERIFICATION_FAILED\n");
     return matches;
 }
 
@@ -691,6 +697,10 @@ static BOOL WaitControl(DirectPlaybackProbe *probe, NSString *command, uint8_t *
         NSString *line = ReadLine(probe, MIN(deadline, MonotonicTime() + 0.01), !closing, 0.001);
         if (!line) continue;
         if ([line isEqualToString:@"stop"]) continue;
+        if ([command isEqualToString:@"media-reset"] && [line hasPrefix:@"media-ready "]) {
+            printf("STALE_CONTROL_DISCARDED command=media-ready\n");
+            continue;
+        }
         if ([line isEqualToString:@"media-failed"]) {
             printf("MEDIA_FAILED\n");
             return NO;
@@ -746,7 +756,7 @@ static BOOL WaitControl(DirectPlaybackProbe *probe, NSString *command, uint8_t *
         printf("UNEXPECTED_CONTROL expected=%s\n", command.UTF8String);
         break;
     }
-    printf("CONTROL_FAILED expected=%s closed=%d\n", command.UTF8String, probe.closed);
+    if (!probe.peerAbortedSetup) printf("CONTROL_FAILED expected=%s closed=%d\n", command.UTF8String, probe.closed);
     return NO;
 }
 
@@ -764,6 +774,64 @@ static uint8_t LDACRates(NSData *reply, BOOL *delayReporting) {
         offset += size;
     }
     return rates;
+}
+
+static BOOL SetUpStream(DirectPlaybackProbe *probe, uint8_t *transaction, NSData *configuration, NSData *target,
+                        const char **stage) {
+    *stage = "configuration";
+    NSData *reply = Query(probe, transaction, 3, configuration);
+    if (!EmptyAcceptance(reply)) {
+        if (probe.lastRejected) probe.configurationSent = NO;
+        return NO;
+    }
+    probe.configured = YES;
+    printf("CONFIGURATION_ACCEPTED remoteSEID=%u localSourceSEID=1 rate=%u channels=2\n", probe.selectedSink, probe.sampleRate);
+    if (probe.stopRequested) return NO;
+    *stage = "readback";
+    if (!VerifyConfiguration(probe, transaction, target, probe.sampleRate)) return NO;
+    printf("CONFIGURATION_VERIFIED rate=%u channels=2\n", probe.sampleRate);
+    *stage = "open";
+    if (!EmptyAcceptance(Query(probe, transaction, 6, target))) return NO;
+    probe.streamOpened = YES;
+    probe.mediaExpected = YES;
+    printf("OPEN_ACCEPTED signalingCID=%04X remoteSEID=%u rateMask=%02X\n", probe.realCID, probe.selectedSink, probe.sinkRates);
+    if (probe.stopRequested) return NO;
+    *stage = "media";
+    return WaitControl(probe, @"media-ready", NULL);
+}
+
+/// The headphones can abort a stream that is still being set up, for example while macOS connects
+/// its own A2DP to them at the same moment. The signaling channel stays open, so set the stream up
+/// again once on that channel. The media helper first drops any transport channel it opened.
+static BOOL RetryAbortedSetup(DirectPlaybackProbe *probe) {
+    if (!probe.peerAbortedSetup) return NO;
+    probe.peerAbortedSetup = NO;
+    probe.setupRetryAvailable = NO;
+    if (probe.closed || probe.failed || probe.stopRequested || probe.stdinEnded || probe.framingUncertain) {
+        printf("STREAM_CLOSED peerSignal=0A\n");
+        return NO;
+    }
+    probe.peerStopped = NO;
+    if (probe.mediaExpected) {
+        printf("MEDIA_RESET_REQUIRED CID=%04X\n", probe.mediaCID);
+        if (!WaitControl(probe, @"media-reset", NULL)) return NO;
+        probe.mediaExpected = NO;
+        probe.mediaCID = 0;
+    }
+    double resume = MonotonicTime() + 0.25;
+    while (MonotonicTime() < resume) {
+        [probe pollInput];
+        if (ServicePendingSignals(probe, 0, 0) < 0 || probe.closed || probe.failed || probe.peerStopped) return NO;
+        NSString *line = ReadLine(probe, MIN(resume, MonotonicTime() + 0.01), YES, 0.001);
+        if (probe.stopRequested || probe.stdinEnded) return NO;
+        if (line) {
+            printf("UNEXPECTED_CONTROL expected=setup-retry\n");
+            probe.failed = YES;
+            return NO;
+        }
+    }
+    printf("SETUP_RETRY\n");
+    return YES;
 }
 
 static BOOL PlaybackSequence(DirectPlaybackProbe *probe) {
@@ -809,27 +877,12 @@ static BOOL PlaybackSequence(DirectPlaybackProbe *probe) {
         uint8_t seids[] = {(uint8_t)(probe.selectedSink << 2), 0x04};
         NSMutableData *configuration = [NSMutableData dataWithBytes:seids length:2];
         [configuration appendData:ServiceBytes(probe.sampleRate, probe.delayReporting)];
-        stage = "configuration";
-        NSData *reply = Query(probe, &transaction, 3, configuration);
-        if (!EmptyAcceptance(reply)) {
-            if (probe.lastRejected) probe.configurationSent = NO;
-            break;
-        }
-        probe.configured = YES;
-        printf("CONFIGURATION_ACCEPTED remoteSEID=%u localSourceSEID=1 rate=%u channels=2\n", probe.selectedSink, probe.sampleRate);
-        if (probe.stopRequested) break;
         NSData *target = [NSData dataWithBytes:seids length:1];
-        stage = "readback";
-        if (!VerifyConfiguration(probe, &transaction, target, probe.sampleRate)) break;
-        printf("CONFIGURATION_VERIFIED rate=%u channels=2\n", probe.sampleRate);
-        stage = "open";
-        if (!EmptyAcceptance(Query(probe, &transaction, 6, target))) break;
-        probe.streamOpened = YES;
-        probe.mediaExpected = YES;
-        printf("OPEN_ACCEPTED signalingCID=%04X remoteSEID=%u rateMask=%02X\n", probe.realCID, probe.selectedSink, probe.sinkRates);
-        if (probe.stopRequested) break;
-        stage = "media";
-        if (!WaitControl(probe, @"media-ready", NULL)) break;
+        probe.setupRetryAvailable = YES;
+        BOOL ready = SetUpStream(probe, &transaction, configuration, target, &stage);
+        if (!ready && RetryAbortedSetup(probe)) ready = SetUpStream(probe, &transaction, configuration, target, &stage);
+        probe.setupRetryAvailable = NO;
+        if (!ready) break;
         stage = "start";
         if (!EmptyAcceptance(Query(probe, &transaction, 7, target))) break;
         started = YES;

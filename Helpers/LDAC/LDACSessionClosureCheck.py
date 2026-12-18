@@ -243,14 +243,17 @@ extension LDACNativeSession {
 
     @MainActor
     static func logfreePlaybackCheck(executable: URL, priorityAvailable: Bool, liveRates: Bool = false,
-                                     capturePermissionMode: CapturePermissionMode = .check, mediaReadyFault: String? = nil, warmHold: Bool = false, warmExit: String? = nil) async throws {
+                                     capturePermissionMode: CapturePermissionMode = .check, mediaReadyFault: String? = nil, warmHold: Bool = false, warmExit: String? = nil,
+                                     setupAbort: String? = nil) async throws {
         let barrier = FileManager.default.temporaryDirectory.appendingPathComponent("acouplet-capture-barrier-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: barrier, withIntermediateDirectories: false)
         setenv("ACOUPLET_FIXTURE_CAPTURE_BARRIER", barrier.path, 1)
         if let mediaReadyFault { setenv("ACOUPLET_FIXTURE_MEDIA_READY_FAULT", mediaReadyFault, 1) }
         if let warmExit { setenv("ACOUPLET_FIXTURE_WARM_EXIT", warmExit, 1) }
+        if let setupAbort { setenv("ACOUPLET_FIXTURE_SETUP_ABORT", setupAbort, 1) }
         defer {
             unsetenv("ACOUPLET_FIXTURE_WARM_EXIT")
+            unsetenv("ACOUPLET_FIXTURE_SETUP_ABORT")
             unsetenv("ACOUPLET_FIXTURE_CAPTURE_BARRIER")
             unsetenv("ACOUPLET_FIXTURE_MEDIA_READY_FAULT")
             try? FileManager.default.removeItem(at: barrier)
@@ -362,6 +365,14 @@ extension LDACNativeSession {
         }
         let log = try String(contentsOf: session.rawURL!.deletingLastPathComponent().appendingPathComponent("session.log"), encoding: .utf8)
         let ownedMediaEvents = events.values.indices.filter { if case .ownedMediaReady = events.values[$0] { return true }; return false }
+        if setupAbort == "after-open-redropped" {
+            try require(completion.message != nil && log.contains("CONNECTION_LOST") && log.contains("COMMAND media reset")
+                && !log.contains("COMMAND probe media-ready") && ownedMediaEvents.isEmpty && !session.captureStartSent,
+                "A media channel the headphones closed after the setup retry did not end the session")
+            try require(session.mediaGate.closed && session.signalingGate.closed && !session.shutdownUnverified,
+                "A failed setup retry did not close both owned channels")
+            return
+        }
         if let mediaReadyFault {
             let expected = mediaReadyFault == "format" ? "LDAC did not start with the selected audio format."
                 : "The media helper reported invalid or repeated channel readiness."
@@ -399,6 +410,14 @@ extension LDACNativeSession {
         }
         try require(handedOff && gainApplied && stopped && completion.message == nil,
             "Log-free capture/playback/stop failed: \(completion.message ?? "missing active state")")
+        if let setupAbort {
+            let afterOpen = setupAbort == "after-open"
+            try require(!log.contains("CONNECTION_LOST") && completion.headsetEndedStreamAt == nil
+                && log.contains("probe SETUP_ABORTED_BY_PEER") && log.contains("probe SETUP_RETRY")
+                && log.components(separatedBy: "COMMAND media open").count == (afterOpen ? 3 : 2)
+                && log.contains("COMMAND media reset") == afterOpen && log.contains("COMMAND probe media-reset") == afterOpen,
+                "A stream setup the headphones aborted was not set up again in the same session: \(setupAbort)")
+        }
         try require(priority.lock.withLock { priority.requests } == (priorityAvailable ? [true, false] : [true]),
             "Priority requests did not preserve available-hint cleanup or unavailable-hint skipping")
         try require(session.captureDestroyed && session.captureStoppedCleanly && session.connectorSettled,
@@ -1730,6 +1749,7 @@ enum LDACSessionClosureCheck {
             catch { output("FIXTURE_CLOCK_MARKER_TIMEOUT \(name)"); exit(91) }
         }
         let warmExit = ProcessInfo.processInfo.environment["ACOUPLET_FIXTURE_WARM_EXIT"]
+        let setupAbort = ProcessInfo.processInfo.environment["ACOUPLET_FIXTURE_SETUP_ABORT"]
         func terminateCapture() {
             var mask = sigset_t()
             sigemptyset(&mask)
@@ -1758,7 +1778,19 @@ enum LDACSessionClosureCheck {
             output("OWNED_OPEN CID=0040 outgoingMTU=1000")
             output("PREPARE_MEDIA")
             guard readLine() == "media-prepared" else { exit(82) }
+            if setupAbort == "before-open" {
+                output("SETUP_ABORTED_BY_PEER")
+                output("SETUP_RETRY")
+            }
             output("OPEN_ACCEPTED")
+            if setupAbort?.hasPrefix("after-open") == true {
+                output("SETUP_ABORTED_BY_PEER")
+                output("MEDIA_RESET_REQUIRED CID=0000")
+                output("WAIT_CONTROL media-reset deadline=30s")
+                guard readLine() == "media-reset" else { exit(83) }
+                output("SETUP_RETRY")
+                output("OPEN_ACCEPTED")
+            }
             let readiness = readLine()
             guard readiness == "media-ready 41 1000" || readiness == "stop" else { exit(83) }
             if readiness == "media-ready 41 1000" { output("START_ACCEPTED") }
@@ -1863,6 +1895,23 @@ enum LDACSessionClosureCheck {
             let opening = readLine()
             if opening == "close" { return true }
             guard opening == "open" else { exit(86) }
+            if setupAbort?.hasPrefix("after-open") == true {
+                // The headphones close the channel of the stream they aborted, after the abort itself.
+                usleep(150_000)
+                output("OWNED_OPEN CID=0041 outgoingMTU=1000")
+                output("OWNED_CLOSED CID=0041")
+                output("NOT_READY status=0x00000000 closed=1 failed=0 CID=0041 outgoingMTU=1000 socketFD=4")
+                guard readLine() == "reset" else { exit(86) }
+                output("MEDIA_RESET")
+                guard readLine() == "open" else { exit(86) }
+                if setupAbort == "after-open-redropped" {
+                    output("OWNED_OPEN CID=0041 outgoingMTU=1000")
+                    output("OWNED_CLOSED CID=0041")
+                    output("NOT_READY status=0x00000000 closed=1 failed=0 CID=0041 outgoingMTU=1000 socketFD=4")
+                    guard readLine() == "close" else { exit(86) }
+                    return true
+                }
+            }
             output("OWNED_OPEN CID=0041 outgoingMTU=1000")
             if let barrier {
                 let prepared = barrier.appendingPathComponent("capture-prepared")
@@ -2162,6 +2211,10 @@ enum LDACSessionClosureCheck {
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: false, capturePermissionMode: .verified)
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, liveRates: true)
         try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, warmHold: true)
+        for abort in ["after-open", "before-open", "after-open-redropped"] {
+            try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, setupAbort: abort)
+        }
+        print("PASS a stream setup the headphones abort before START is set up again in the same session, once")
         for exit in ["long-hold", "stop", "stop-prefill", "suspend-cid", "start-cid", "peer-close", "peer-abort", "peer-close-before-suspend", "authorization-timeout", "queued-configuration", "overlap", "overlap-stop"] {
             try await LDACNativeSession.logfreePlaybackCheck(executable: executable, priorityAvailable: true, warmHold: true, warmExit: exit)
         }

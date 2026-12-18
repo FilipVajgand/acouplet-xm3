@@ -32,6 +32,9 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
   closed until the next login.
 - Switching noise control modes on the WH-1000XM3, which acknowledged the
   previous command without applying it and left the controls locked.
+- Setting the LDAC stream up again on the spot when the headphones abort it
+  mid-setup, for example while macOS connects its own audio to them at the
+  same moment, instead of disconnecting and reconnecting them.
 - No automatic updates, since the upstream update feed would replace this
   build.
 

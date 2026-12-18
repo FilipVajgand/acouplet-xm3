@@ -870,6 +870,28 @@ static NSString *ReadCommand(DirectMediaProbe *probe) {
     }
 }
 
+/// After the headphones closed a channel that was still opening, the LDAC session may ask for a
+/// reset to set the stream up again. Wait briefly for that; any other command keeps today's close.
+static BOOL AwaitMediaReset(DirectMediaProbe *probe) {
+    double deadline = MonotonicTime() + 2;
+    while (!probe.stdinEnded && !probe.failed && MonotonicTime() < deadline) {
+        NSString *command = AvailableCommand(probe);
+        if ([command isEqualToString:@"reset"]) return YES;
+        if ([command isEqualToString:@"close"] || [command isEqualToString:@"stop"]) {
+            probe.closeRequested = YES;
+            return NO;
+        }
+        if (command) {
+            printf("COMMAND_REJECTED phase=reset command=%s\n", command.UTF8String);
+            probe.failed = YES;
+            return NO;
+        }
+        [probe pollInput];
+        RunLoopFor(0.001);
+    }
+    return NO;
+}
+
 static BOOL CloseOwnedChannel(DirectMediaProbe *probe, CBClassicPeer *peer, double seconds) {
     probe.pcmComplete = YES;
     if (probe.openDone && probe.openFailed && !probe.channel) {
@@ -1751,93 +1773,125 @@ int main(int argc, const char *argv[]) {
                 RecordOwnedClose(probe, value, error);
             });
         };
-        const char *refreshFailure = RefreshOwnedPeer(peer, manager);
-        if (refreshFailure) {
-            printf("NO_OPEN reason=%s\n", refreshFailure);
-            peer.connectL2CAPCallback = nil;
-            peer.disconnectL2CAPCallback = nil;
-            return 4;
-        }
-        printf("RAW_CHANNEL_OPEN_OBSERVER role=media available=%d limit=%d\n",
-               LDACObserveChannelOpens(peer, "media"), LDACChannelOpenObservationLimit);
-        printf("OPEN_BEGIN time=%.6f PSM=0019 role=media\n", NSDate.date.timeIntervalSince1970);
-        [peer openL2CAPChannel:0x0019];
-        double openDeadline = MonotonicTime() + 5;
-        while (!probe.openDone && !probe.stdinEnded && !probe.closeRequested && !probe.failed && MonotonicTime() < openDeadline) {
-            NSString *command = AvailableCommand(probe);
-            if ([command isEqualToString:@"close"] || [command isEqualToString:@"stop"]) probe.closeRequested = YES;
-            else if (command) { printf("COMMAND_REJECTED phase=open\n"); probe.failed = YES; }
-            RunLoopFor(0.001);
-        }
-        BOOL openExpired = !probe.openDone;
-        if (openExpired) {
-            printf("OPEN_DEADLINE no sends; requesting bounded owned close parentEOF=%d closeRequested=%d\n",
-                   probe.stdinEnded, probe.closeRequested);
-        }
-        CBL2CAPChannel *owned __attribute__((objc_precise_lifetime)) = probe.channel;
-        printf("OPEN_RETURN time=%.6f status=0x%08X channel=%p\n",
-               NSDate.date.timeIntervalSince1970, (unsigned int)probe.openError, (__bridge void *)owned);
+        // The headphones can abort the stream while this channel opens, and then close it. The LDAC
+        // session can then set the stream up again once: drop the channel on reset and open a new one.
+        BOOL observing = NO, resetAvailable = YES;
         int result = 5;
-        if (!openExpired && !probe.openError && owned && !probe.closed && !probe.failed && !probe.closeRequested && !probe.stdinEnded &&
-            owned.PSM == 0x0019 && owned.cid && owned.outgoingMTU > 13) {
-            probe.input = owned.inputStream;
-            probe.output = owned.outputStream;
-            [probe.input open];
-            [probe.output open];
-            probe.encoder = ldacBT_get_handle();
-            int encoderMTU = MIN((int)owned.outgoingMTU, 2570);
-            probe.encoderMTU = encoderMTU;
-            if (!probe.encoder || ldacBT_init_handle_encode(probe.encoder, encoderMTU, profile.eqmid,
-                    LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_F32, profile.sampleRate) != 0 ||
-                    !EncoderMatchesProfile(probe.encoder, profile)) {
-                printf("PCM_FAILED reason=encoder-init actualMTU=%u encoderMTU=%d code=%d\n",
-                       owned.outgoingMTU, encoderMTU, probe.encoder ? ldacBT_get_error_code(probe.encoder) : -1);
-                probe.failed = YES;
+        CBL2CAPChannel *owned __attribute__((objc_precise_lifetime)) = nil;
+        while (YES) {
+            const char *refreshFailure = RefreshOwnedPeer(peer, manager);
+            if (refreshFailure) {
+                printf("NO_OPEN reason=%s\n", refreshFailure);
+                peer.connectL2CAPCallback = nil;
+                peer.disconnectL2CAPCallback = nil;
+                return 4;
             }
-            probe.pcmActive = !probe.failed;
-            if (!probe.failed) printf("READY CID=%04X outgoingMTU=%u socketFD=%d PSM=0019 rate=%d channels=2 bitrateKbps=%d eqmid=%d\n",
-                   owned.cid, owned.outgoingMTU, owned.socketFD, ldacBT_get_sampling_freq(probe.encoder),
-                   ldacBT_get_bitrate(probe.encoder), ldacBT_get_eqmid(probe.encoder));
-            BOOL attempted = NO;
-            BOOL feedSucceeded = NO;
-            result = 0;
-            while (YES) {
-                NSString *command = ReadCommand(probe);
-                if (!command) { result = probe.stdinEnded && feedSucceeded ? 0 : 5; break; }
-                if ([command isEqualToString:@"stop"]) {
-                    probe.stopRequested = YES;
-                    printf("STOP_REQUESTED source=stdin waitingClose=1\n");
-                    continue;
+            if (!observing) {
+                printf("RAW_CHANNEL_OPEN_OBSERVER role=media available=%d limit=%d\n",
+                       LDACObserveChannelOpens(peer, "media"), LDACChannelOpenObservationLimit);
+                observing = YES;
+            }
+            printf("OPEN_BEGIN time=%.6f PSM=0019 role=media\n", NSDate.date.timeIntervalSince1970);
+            [peer openL2CAPChannel:0x0019];
+            double openDeadline = MonotonicTime() + 5;
+            BOOL resetRequested = NO;
+            while (!probe.openDone && !probe.stdinEnded && !probe.closeRequested && !probe.failed && !resetRequested &&
+                   MonotonicTime() < openDeadline) {
+                NSString *command = AvailableCommand(probe);
+                if ([command isEqualToString:@"close"] || [command isEqualToString:@"stop"]) probe.closeRequested = YES;
+                else if (resetAvailable && [command isEqualToString:@"reset"]) resetRequested = YES;
+                else if (command) { printf("COMMAND_REJECTED phase=open\n"); probe.failed = YES; }
+                RunLoopFor(0.001);
+            }
+            BOOL openExpired = !probe.openDone;
+            if (openExpired && !resetRequested) {
+                printf("OPEN_DEADLINE no sends; requesting bounded owned close parentEOF=%d closeRequested=%d\n",
+                       probe.stdinEnded, probe.closeRequested);
+            }
+            owned = probe.channel;
+            printf("OPEN_RETURN time=%.6f status=0x%08X channel=%p\n",
+                   NSDate.date.timeIntervalSince1970, (unsigned int)probe.openError, (__bridge void *)owned);
+            result = 5;
+            if (!resetRequested && !openExpired && !probe.openError && owned && !probe.closed && !probe.failed && !probe.closeRequested && !probe.stdinEnded &&
+                owned.PSM == 0x0019 && owned.cid && owned.outgoingMTU > 13) {
+                probe.input = owned.inputStream;
+                probe.output = owned.outputStream;
+                [probe.input open];
+                [probe.output open];
+                probe.encoder = ldacBT_get_handle();
+                int encoderMTU = MIN((int)owned.outgoingMTU, 2570);
+                probe.encoderMTU = encoderMTU;
+                if (!probe.encoder || ldacBT_init_handle_encode(probe.encoder, encoderMTU, profile.eqmid,
+                        LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_F32, profile.sampleRate) != 0 ||
+                        !EncoderMatchesProfile(probe.encoder, profile)) {
+                    printf("PCM_FAILED reason=encoder-init actualMTU=%u encoderMTU=%d code=%d\n",
+                           owned.outgoingMTU, encoderMTU, probe.encoder ? ldacBT_get_error_code(probe.encoder) : -1);
+                    probe.failed = YES;
                 }
-                if ([command isEqualToString:@"close"]) {
-                    if (probe.closed && !feedSucceeded) result = 5;
-                    break;
-                }
-                if (!attempted && !probe.closed && !probe.failed && !probe.inputEnded && [command hasPrefix:@"start live "]) {
-                    attempted = YES;
-                    double gain = 0;
-                    uint32_t seconds = 0;
-                    NSArray<NSString *> *fields = [command componentsSeparatedByString:@" "];
-                    BOOL valid = fields.count == 4 && ParseGain(fields[2], &gain) && ParseDurationSeconds(fields[3], &seconds) &&
-                        probe.pcmReady;
-                    feedSucceeded = valid && FeedLive(probe, owned, gain, seconds);
-                    if (!feedSucceeded) {
-                        result = 5;
-                        if (!valid) {
-                            probe.pcmComplete = YES;
-                            printf("FEED_COMPLETE result=5 strictPass=0 reason=invalid-start-or-prefill sentPackets=0 drainedPackets=0 sentBytes=0 sentSamples=0 drainedSamples=0 sourceSamples=0 generatedSamples=0 targetSamples=0\n");
-                        }
+                probe.pcmActive = !probe.failed;
+                if (!probe.failed) printf("READY CID=%04X outgoingMTU=%u socketFD=%d PSM=0019 rate=%d channels=2 bitrateKbps=%d eqmid=%d\n",
+                       owned.cid, owned.outgoingMTU, owned.socketFD, ldacBT_get_sampling_freq(probe.encoder),
+                       ldacBT_get_bitrate(probe.encoder), ldacBT_get_eqmid(probe.encoder));
+                BOOL attempted = NO;
+                BOOL feedSucceeded = NO;
+                result = 0;
+                while (YES) {
+                    NSString *command = ReadCommand(probe);
+                    if (!command) { result = probe.stdinEnded && feedSucceeded ? 0 : 5; break; }
+                    if ([command isEqualToString:@"stop"]) {
+                        probe.stopRequested = YES;
+                        printf("STOP_REQUESTED source=stdin waitingClose=1\n");
+                        continue;
                     }
-                    printf("WAIT_CLOSE CID=%04X\n", owned.cid);
-                    if (probe.closeRequested || probe.stdinEnded) break;
-                } else {
-                    printf("COMMAND_REJECTED attempted=%d failed=%d\n", attempted, probe.failed);
-                    result = 5;
+                    if ([command isEqualToString:@"close"]) {
+                        if (probe.closed && !feedSucceeded) result = 5;
+                        break;
+                    }
+                    if (!attempted && !probe.closed && !probe.failed && !probe.inputEnded && [command hasPrefix:@"start live "]) {
+                        attempted = YES;
+                        double gain = 0;
+                        uint32_t seconds = 0;
+                        NSArray<NSString *> *fields = [command componentsSeparatedByString:@" "];
+                        BOOL valid = fields.count == 4 && ParseGain(fields[2], &gain) && ParseDurationSeconds(fields[3], &seconds) &&
+                            probe.pcmReady;
+                        feedSucceeded = valid && FeedLive(probe, owned, gain, seconds);
+                        if (!feedSucceeded) {
+                            result = 5;
+                            if (!valid) {
+                                probe.pcmComplete = YES;
+                                printf("FEED_COMPLETE result=5 strictPass=0 reason=invalid-start-or-prefill sentPackets=0 drainedPackets=0 sentBytes=0 sentSamples=0 drainedSamples=0 sourceSamples=0 generatedSamples=0 targetSamples=0\n");
+                            }
+                        }
+                        printf("WAIT_CLOSE CID=%04X\n", owned.cid);
+                        if (probe.closeRequested || probe.stdinEnded) break;
+                    } else {
+                        printf("COMMAND_REJECTED attempted=%d failed=%d\n", attempted, probe.failed);
+                        result = 5;
+                    }
+                }
+            } else {
+                printf("NOT_READY status=0x%08X closed=%d failed=%d CID=%04X outgoingMTU=%u socketFD=%d\n",
+                       (unsigned int)probe.openError, probe.closed, probe.failed, owned.cid, owned.outgoingMTU, owned ? owned.socketFD : -1);
+                if (resetAvailable && (resetRequested || (probe.closed && AwaitMediaReset(probe)))) {
+                    resetAvailable = NO;
+                    if (!CloseOwnedChannel(probe, peer, 5)) break;
+                    owned = nil;
+                    probe.channel = nil;
+                    probe.realCID = 0;
+                    probe.openDone = NO;
+                    probe.openError = 0;
+                    probe.openFailed = NO;
+                    probe.closed = NO;
+                    probe.pcmComplete = NO;
+                    printf("MEDIA_RESET\n");
+                    NSString *reopening = ReadCommand(probe);
+                    if ([reopening isEqualToString:@"open"]) continue;
+                    peer.connectL2CAPCallback = nil;
+                    peer.disconnectL2CAPCallback = nil;
+                    return [reopening isEqualToString:@"close"] ? 0 : 4;
                 }
             }
-        } else {
-            printf("NOT_READY status=0x%08X closed=%d failed=%d CID=%04X outgoingMTU=%u socketFD=%d\n",
-                   (unsigned int)probe.openError, probe.closed, probe.failed, owned.cid, owned.outgoingMTU, owned ? owned.socketFD : -1);
+            break;
         }
         if (!CloseOwnedChannel(probe, peer, 5)) result = 5;
         owned = probe.channel;
