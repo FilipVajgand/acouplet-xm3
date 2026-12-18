@@ -1158,6 +1158,14 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         recordDiagnostic("\(event) type=\(String(format: "%02X", frame.type)) opcode=\(opcode) sequence=\(frame.sequence)")
     }
 
+    /// Launch with `--trace-control-frames` to log every control frame's bytes, for protocol debugging.
+    private static let tracesControlFrames = CommandLine.arguments.contains("--trace-control-frames")
+
+    private static func traceFrame(_ direction: String, _ frame: SonyFrame) {
+        let bytes = frame.payload.map { String(format: "%02X", $0) }.joined(separator: " ")
+        logger.notice("Frame \(direction, privacy: .public) type=\(String(format: "%02X", frame.type), privacy: .public) sequence=\(frame.sequence) payload=\(bytes, privacy: .public)")
+    }
+
     private var recordsDiagnosticCommands: Bool {
         stage != .ready || !pendingChanges.isEmpty || pendingPlaybackCommand != nil || powerOffState != nil
             || connectionTransition?.isFinished == false || sourceTransition?.isFinished == false
@@ -9160,6 +9168,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
                 self.connectionTimeAcknowledgment = (ordinal, .now() + 2)
             }
             if self.recordsDiagnosticCommands { self.recordDiagnosticCommand("TX", frame: frame) }
+            if Self.tracesControlFrames { Self.traceFrame("TX", frame) }
             self.beginDiscoveryRead(frame.payload, type: frame.type)
             if wearingPositionStart { self.beginWearingPositionCheck() }
             if frame.type == 0x0E, (self.microphoneOperation.queryPayloads + self.adaptiveVolumeWithLimitation.queryPayloads + self.auracast.queryPayloads + self.leAudioCapabilities.queryPayloads).contains(frame.payload) {
@@ -9944,6 +9953,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         for received in stream.append(data, transmissionID: receivedTransmissionID, transmissionOrdinal: transmissionOrdinal) {
             guard session == controlSession else { return }
             let frame = received.frame
+            if Self.tracesControlFrames { Self.traceFrame("RX", frame) }
             if frame.type == 0x01 {
                 guard frame.payload.isEmpty, let sent = transmittedFrame,
                       received.transmissionID == transmissionID, sent == commandQueue.pending else { continue }
