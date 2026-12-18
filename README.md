@@ -38,6 +38,9 @@ Sony WH-1000XM3, especially LDAC playback. It adds:
 - Applying the WH-1000XM3 equalizer to LDAC audio in Acouplet, since the
   headphones turn their own equalizer off for LDAC. The chosen preset or custom
   curve is put back on the headphones when LDAC stops.
+- Starting LDAC again right after stopping it without waiting for the
+  headphone volume, by no longer asking the WH-1000XM3 for track details it
+  never answers.
 - No automatic updates, since the upstream update feed would replace this
   build.
 

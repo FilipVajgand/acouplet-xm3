@@ -12004,7 +12004,10 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
             legacySurround = SonyLegacySoundEffect(kind: .surround, supportedFunctions: controls.supportedFunctions)
             legacySoundPosition = SonyLegacySoundEffect(kind: .soundPosition, supportedFunctions: controls.supportedFunctions)
             equalizer = SonyEqualizer(supportedFunctions: controls.supportedFunctions, generation: .v1)
-            playback = SonyPlayback(supportedFunctions: controls.supportedFunctions, generation: .v1)
+            // The WH-1000XM3 advertises track details but never answers their queries, and each unanswered
+            // query holds the playback reads, the music volume included, for eight seconds.
+            playback = SonyPlayback(supportedFunctions: controls.supportedFunctions, generation: .v1,
+                                    answersTrackDetails: deviceModel != .whXM3)
             touchAssignments = SonyTouchAssignments(supportedFunctions: controls.supportedFunctions, generation: .v1)
             voiceGuidance = SonyVoiceGuidance(supportedFunctions: controls.supportedFunctions, generation: .v1)
             asmType = controls.supportedFunctions.contains(0x62) ? 0x02 : nil

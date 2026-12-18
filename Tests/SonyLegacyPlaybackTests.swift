@@ -161,6 +161,19 @@ final class SonyLegacyPlaybackTests: XCTestCase {
         XCTAssertNil(playback.volumePayload(0))
     }
 
+    func testTrackDetailsAreIgnoredForHeadphonesThatNeverAnswerThem() {
+        var playback = SonyPlayback(supportedFunctions: [0xA1], generation: .v1, answersTrackDetails: false)
+        playback.update([0xA1, 1, 31, 1, 1])
+        playback.update([0xA3, 1, 0, 1])
+        XCTAssertFalse(playback.supportsLegacyMetadata)
+        XCTAssertFalse(playback.canReadLegacyMetadata)
+        XCTAssertTrue(playback.legacyMetadataQueryPayloads.isEmpty)
+        XCTAssertEqual(playback.queryPayloads, [[0xA0, 1], [0xA2, 1], [0xA6, 1, 0x20]])
+        XCTAssertFalse(playback.isLegacyTrackChange([0xA9, 1, 0]))
+        XCTAssertEqual(playback.volume, nil)
+        XCTAssertEqual(playback.musicVolumeRange, 0...30)
+    }
+
     func testLegacyTrackMetadataUsesSeparateCapabilityAndFieldTypes() {
         var playback = SonyPlayback(supportedFunctions: [0xA1], generation: .v1)
         let title: [UInt8] = [0xA7, 1, 0, 2, 3] + Array("曲".utf8)
@@ -239,6 +252,62 @@ final class SonyLegacyPlaybackOrderTests: XCTestCase {
         }
     }
 
+    // The WH-1000XM3 advertises track details but acknowledges their queries without ever answering them,
+    // and each unanswered query holds the playback reads for eight seconds, including the music volume
+    // that LDAC waits for before it takes over the audio. Acouplet doesn't ask it for them.
+    func testWHXM3IsNotAskedForTrackDetailsItNeverAnswers() {
+        let controller = beginDiscovery()
+        defer { controller.simulateControlLoss() }
+        completeCapabilities(controller, replyFirst: false, trackDetails: true)
+        answerReads(controller, volume: 12)
+        XCTAssertTrue(controller.playback.legacyMetadataQueryPayloads.isEmpty)
+        XCTAssertFalse(controller.simulatedTransmittedFrames.contains { trackDetailQueries.contains($0.payload) })
+        XCTAssertEqual(controller.playback.volume, 12)
+        let readback = controller.musicVolumeReadbackID
+        XCTAssertNotNil(readback)
+
+        XCTAssertTrue(controller.refreshMusicVolume())
+        answerReads(controller, volume: 14)
+        XCTAssertEqual(controller.playback.volume, 14)
+        XCTAssertNotEqual(controller.musicVolumeReadbackID, readback)
+        #if !ACOUPLET_PUBLIC_APIS_ONLY
+        XCTAssertTrue(controller.hasFreshReadableMusicVolumeReadback)
+        #endif
+        XCTAssertFalse(controller.simulatedTransmittedFrames.contains { trackDetailQueries.contains($0.payload) })
+    }
+
+    private let trackDetailQueries: [[UInt8]] = (0...3).map { [0xA6, 1, $0] }
+
+    private func answerReads(_ controller: SonyHeadphonesController, volume: UInt8) {
+        for _ in 0..<100 {
+            guard let frame = controller.simulatedPendingFrame else { return }
+            let reply: [UInt8]?
+            switch frame.payload {
+            case [0x94, 1, 0], [0xA6, 1, 0], [0xA6, 1, 1], [0xA6, 1, 2], [0xA6, 1, 3]: reply = nil
+            case [0x04, 2]: reply = [0x05, 2, 5] + Array("4.5.2".utf8)
+            case [0xA2, 1]: reply = [0xA3, 1, 0, 2]
+            case [0xA6, 1, 0x20]: reply = [0xA7, 1, 0x20, volume]
+            case [0xE2, 2]: reply = [0xE3, 2, 0]
+            case [0xE6, 2]: reply = [0xE7, 2, 0, 1]
+            case [0xE2, 1]: reply = [0xE3, 1, 0]
+            case [0xE6, 1]: reply = [0xE7, 1, 0, 0]
+            case [0xF2, 4]: reply = [0xF3, 4, 0]
+            case [0xF6, 4]: reply = [0xF7, 4, 1, 0x10, 3]
+            case [0x18, 0]: reply = [0x19, 0, 0x20]
+            case [0x14, 0]: reply = [0x15, 0, 0, 1]
+            case [0x40, 1, 1]: reply = [0x41, 1, 3, 0, 0, 2, 0, 3, 0]
+            case [0x40, 2, 1]: reply = [0x41, 2, 1]
+            case [0x42, 1], [0x42, 2], [0x46, 1], [0x46, 2]: reply = [frame.payload[0] + 1, frame.payload[1], 0]
+            default:
+                XCTFail("Unexpected query: \(frame.payload)")
+                return
+            }
+            acknowledge(frame, on: controller)
+            if let reply { controller.simulateProtocolMessage(reply) }
+        }
+        XCTFail("Reads did not settle")
+    }
+
     private func beginDiscovery() -> SonyHeadphonesController {
         let controller = SonyHeadphonesController(startAutomatically: false, simulated: true)
         controller.simulateDeviceConnection(named: "WH-1000XM3", controlBusy: true)
@@ -254,8 +323,8 @@ final class SonyLegacyPlaybackOrderTests: XCTestCase {
         return controller
     }
 
-    private func completeCapabilities(_ controller: SonyHeadphonesController, replyFirst: Bool) {
-        let replies: [[UInt8]] = [[0x03, 0, 1, 3, 0x58, 0x4D, 0x33], [0xA1, 1, 31, 1, 0],
+    private func completeCapabilities(_ controller: SonyHeadphonesController, replyFirst: Bool, trackDetails: Bool = false) {
+        let replies: [[UInt8]] = [[0x03, 0, 1, 3, 0x58, 0x4D, 0x33], [0xA1, 1, 31, 1, trackDetails ? 1 : 0],
                                  [0xE1, 1, 0], [0xE1, 2, 0, 0], [0xF1, 4, 2, 0x10, 0x11]]
         for (query, reply) in zip(capabilityQueries, replies) {
             guard let frame = controller.simulatedPendingFrame else {

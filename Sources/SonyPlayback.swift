@@ -41,6 +41,8 @@ struct SonyPlayback: Equatable, Sendable {
     let supportsCallVolume: Bool
     let supportsMute: Bool
     private var legacySupportsPlaybackCommands = false
+    /// False for headphones that advertise track details but never answer their queries.
+    private let answersTrackDetails: Bool
     private(set) var supportsLegacyMetadata = false
     private var legacyTrackNames: [UInt8: String] = [:]
     private(set) var hasReceivedCapabilities = false
@@ -56,8 +58,9 @@ struct SonyPlayback: Equatable, Sendable {
     private var reportedCallVolume: Int?
     private(set) var track: SonyTrack?
 
-    init(supportedFunctions: Set<UInt8> = [], generation: SonyProtocolInfo.Generation = .v2) {
+    init(supportedFunctions: Set<UInt8> = [], generation: SonyProtocolInfo.Generation = .v2, answersTrackDetails: Bool = true) {
         self.generation = generation
+        self.answersTrackDetails = answersTrackDetails
         let function = (generation == .v1 ? [UInt8(0xA1)] : [0xA1, 0xA2, 0xA3, 0xA4]).first { supportedFunctions.contains($0) }
         isSupported = function != nil
         playbackInquiryType = function == 0xA3 ? 2 : function == 0xA4 ? 3 : 1
@@ -169,7 +172,7 @@ struct SonyPlayback: Equatable, Sendable {
                 hasReceivedCapabilities = true
                 musicVolumeRange = payload[2] > 0 ? 0...(Int(payload[2]) - 1) : nil
                 legacySupportsPlaybackCommands = payload[3] == 1
-                supportsLegacyMetadata = payload[4] == 1
+                supportsLegacyMetadata = payload[4] == 1 && answersTrackDetails
                 if !supportsLegacyMetadata, track != nil { clearLegacyMetadata() }
             case (0xA3, 0x01), (0xA5, 0x01):
                 guard payload.count == 4 else { return false }
