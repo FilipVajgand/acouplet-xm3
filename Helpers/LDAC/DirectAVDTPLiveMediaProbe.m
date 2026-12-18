@@ -26,6 +26,7 @@
 #include "ldacBT.h"
 #include "ldacBT_ex.h"
 #include "AdaptiveLDAC/LDACAdaptivePolicy.h"
+#include "LDACEqualizer.h"
 
 #ifndef ACOUPLET_LDAC_PROBE_ONLY
 #define ACOUPLET_LDAC_PROBE_ONLY 1
@@ -416,6 +417,14 @@ static BOOL ConvertPCM(const uint8_t *bytes, double gain, float *output) {
     return ConvertRampedPCM(bytes, 128, &gain, gain, &remaining, output);
 }
 
+// Applies the equalizer, which passes audio through untouched when no curve is set, and keeps
+// the block within full scale, since a filter can briefly overshoot a sudden change.
+static BOOL EqualizePCM(LDACEqualizer *equalizer, float *pcm, NSUInteger frames) {
+    if (!LDACEqualizerProcess(equalizer, pcm, (uint32_t)frames)) return NO;
+    for (NSUInteger sample = 0; sample < frames * 2; sample++) pcm[sample] = fmaxf(-1, fminf(1, pcm[sample]));
+    return YES;
+}
+
 static BOOL MatrixChecks(void) {
     const uint32_t rates[] = {44100, 48000, 88200, 96000};
     const uint64_t sourceLengths[] = {24 * 128, 25 * 128, 25 * 128 - 13, 25 * 128};
@@ -561,7 +570,10 @@ static BOOL SelfTest(void) {
     return SocketObservationChecks() && MatrixChecks() && passed;
 }
 
-@interface DirectMediaProbe : NSObject
+@interface DirectMediaProbe : NSObject {
+@public
+    LDACEqualizer equalizer;
+}
 @property BOOL closed;
 @property BOOL failed;
 @property BOOL openFailed;
@@ -1002,6 +1014,7 @@ static BOOL PrepareLiveRate(DirectMediaProbe *probe, LDACProfile profile) {
     probe.pcmReady = NO;
     probe.pendingQuality = nil;
     probe.profile = profile;
+    LDACEqualizerSetRate(&probe->equalizer, profile.sampleRate);
     probe.ratePrepared = YES;
     printf("%s rate=%u\n", probe.parkRequested ? "PARK_MEDIA_PREFILL_PREPARED" : "RATE_PREPARED", profile.sampleRate);
     return YES;
@@ -1058,6 +1071,16 @@ static void PollLiveControls(DirectMediaProbe *probe) {
             } else {
                 printf("COMMAND_REJECTED reason=invalid-quality\n");
                 probe.failed = YES;
+            }
+        } else if ([command hasPrefix:@"eq "]) {
+            LDACEqualizerCurve curve;
+            if (LDACEqualizerParse([command substringFromIndex:3].UTF8String, &curve)) {
+                if (probe->equalizer.sampleRate != probe.profile.sampleRate)
+                    LDACEqualizerSetRate(&probe->equalizer, probe.profile.sampleRate);
+                LDACEqualizerSetCurve(&probe->equalizer, &curve, probe.profile.sampleRate / 20);
+                printf("EQ_SET bands=%d preGainDB=%.2f\n", curve.count, LDACEqualizerPreGainDB(&probe->equalizer));
+            } else {
+                printf("EQ_REJECTED\n");
             }
         } else if (!probe.parkRequested && [command hasPrefix:@"gain "]) {
             double gain = 0;
@@ -1119,6 +1142,7 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
     kern_return_t realtime = MakeSenderRealtime();
     printf("STREAM_ACTIVITY qosStatus=%d realtimeStatus=%d\n", qos, realtime);
     LDACProfile profile = probe.profile;
+    if (probe->equalizer.sampleRate != profile.sampleRate) LDACEqualizerSetRate(&probe->equalizer, profile.sampleRate);
     LDACFrameFormat transmittedFormat = {profile.frameBytes, profile.bitrateKbps};
     LDACAdaptivePolicy adaptivePolicy = LDACAdaptivePolicyInit();
     BOOL adaptiveEnabled = profile.adaptive;
@@ -1357,6 +1381,11 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
                 RecordSenderStage(&timing, SenderEncode);
                 if (!ConvertRampedPCM(probe.pcmRing + probe.pcmHead, inputFrames, &currentGain, probe.targetGain, &rampRemaining, pcm)) {
                     printf("PCM_FAILED reason=nonfinite sourceSamples=%llu gain=%.17g\n", sourceSamples, currentGain);
+                    probe.failed = YES;
+                    break;
+                }
+                if (!EqualizePCM(&probe->equalizer, pcm, inputFrames)) {
+                    printf("PCM_FAILED reason=equalizer sourceSamples=%llu\n", sourceSamples);
                     probe.failed = YES;
                     break;
                 }
@@ -1665,7 +1694,8 @@ int main(int argc, const char *argv[]) {
         uint32_t sampleRate = 48000;
         NSString *quality = @"low";
         NSString *address = nil;
-        BOOL pcmSeen = NO, addressSeen = NO, rateSeen = NO, qualitySeen = NO;
+        BOOL pcmSeen = NO, addressSeen = NO, rateSeen = NO, qualitySeen = NO, equalizerSeen = NO;
+        LDACEqualizerCurve equalizerCurve = {0};
         BOOL argumentsValid = argc >= 4 && strcmp(argv[1], "--media") == 0;
         for (int index = 2; argumentsValid && index < argc; index++) {
             if (!strcmp(argv[index], "--pcm-fd") && !pcmSeen && index + 1 < argc) {
@@ -1682,15 +1712,18 @@ int main(int argc, const char *argv[]) {
             } else if (!strcmp(argv[index], "--quality") && !qualitySeen && index + 1 < argc) {
                 quality = [NSString stringWithUTF8String:argv[++index]];
                 qualitySeen = YES;
+            } else if (!strcmp(argv[index], "--eq") && !equalizerSeen && index + 1 < argc) {
+                argumentsValid = LDACEqualizerParse(argv[++index], &equalizerCurve);
+                equalizerSeen = YES;
             } else argumentsValid = NO;
         }
         LDACProfile profile;
         argumentsValid = argumentsValid && pcmSeen && addressSeen && SelectProfile(sampleRate, quality, &profile);
         if (!argumentsValid) {
 #if ACOUPLET_LDAC_PROBE_ONLY
-            fprintf(stderr, "Usage: %s --media --pcm-fd FD --address ADDRESS [--sample-rate 44100|48000|88200|96000] [--quality auto|low|mid|high]; stdin: open, start live GAIN SECONDS (0=continuous, 1..60), gain VALUE, stop, close\n"
+            fprintf(stderr, "Usage: %s --media --pcm-fd FD --address ADDRESS [--sample-rate 44100|48000|88200|96000] [--quality auto|low|mid|high] [--eq CURVE]; stdin: open, start live GAIN SECONDS (0=continuous, 1..60), gain VALUE, eq CURVE|off, stop, close\n"
 #else
-            fprintf(stderr, "Usage: %s --media --pcm-fd FD --address ADDRESS [--sample-rate 44100|48000|88200|96000] [--quality auto|low|mid|high]; stdin: open, start live GAIN 0, gain VALUE, stop, close\n"
+            fprintf(stderr, "Usage: %s --media --pcm-fd FD --address ADDRESS [--sample-rate 44100|48000|88200|96000] [--quality auto|low|mid|high] [--eq CURVE]; stdin: open, start live GAIN 0, gain VALUE, eq CURVE|off, stop, close\n"
 #endif
                     "       %s --self-test\n", argv[0], argv[0]);
             return 2;
@@ -1755,6 +1788,7 @@ int main(int argc, const char *argv[]) {
                peer.identifier.UUIDString.UTF8String);
         DirectMediaProbe *probe __attribute__((objc_precise_lifetime)) = [DirectMediaProbe new];
         probe.profile = profile;
+        LDACEqualizerInit(&probe->equalizer, profile.sampleRate, &equalizerCurve);
         probe.controlPending = [NSMutableData data];
         probe.pcmFD = (int)pcmDescriptor;
         probe.pcmRing = malloc(profile.capacityBytes);

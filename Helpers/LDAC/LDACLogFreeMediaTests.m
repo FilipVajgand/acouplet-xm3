@@ -40,6 +40,9 @@ static BOOL checkedPCM;
 static atomic_bool checkWarmMute;
 static BOOL checkedWarmMute;
 static uint64_t checkedWarmBlocks;
+static float checkedFirstSample = NAN;
+static float senderSourceLevel;
+static const LDACEqualizerCurve *senderEqualizer;
 
 static float ClockedSample(uint64_t frame, unsigned int channel) {
     return ((int)((frame * 17 + channel * 997) % 4093) - 2046) / 8192.0f;
@@ -61,6 +64,7 @@ static int CheckedEncode(HANDLE_LDAC_BT encoder, void *pcm, int *used,
         for (unsigned int sample = 0; sample < 256; ++sample) checkedWarmMute &= input[sample] == 0;
         checkedWarmBlocks++;
     }
+    if (pcm) checkedFirstSample = ((const float *)pcm)[0];
     int result = ldacBT_encode(encoder, pcm, used, stream, bytes, frames);
     if (pcm && checkedProbe) checkedInputFrames += MIN((uint64_t)*used / 8, validFrames);
     return result;
@@ -653,6 +657,7 @@ static BOOL SenderCheck(BOOL adaptive, useconds_t delay, int stall, int terminal
     profile.adaptive = adaptive;
     DirectMediaProbe *probe = TestProbe();
     probe.profile = profile;
+    if (senderEqualizer) LDACEqualizerInit(&probe->equalizer, profile.sampleRate, senderEqualizer);
     probe.pcmRing = calloc(1, profile.capacityBytes);
     probe.pcmBytes = profile.prefillBytes;
     probe.pcmFD = pcm[0];
@@ -718,6 +723,8 @@ static BOOL SenderCheck(BOOL adaptive, useconds_t delay, int stall, int terminal
             samples += packet[12] * profile.frameSamples;
             packets++;
             uint8_t source[15 * 256 * 8] = {0};
+            for (NSUInteger sample = 0; senderSourceLevel && sample < sizeof(source) / sizeof(float); sample++)
+                memcpy(source + sample * sizeof(float), &senderSourceLevel, sizeof(float));
             NSUInteger sourceBytes = terminal ? 0 : packet[12] * profile.frameSamples * 8;
             double writeDeadline = MonotonicTime() + 1;
             while (sourceBytes && MonotonicTime() < writeDeadline) {
@@ -947,6 +954,73 @@ static BOOL IndependentSourceCheck(BOOL adaptive, int scenario) {
     return passed;
 }
 
+static void SendControl(int control, const char *command) {
+    if (write(control, command, strlen(command)) != (ssize_t)strlen(command)) abort();
+}
+
+static BOOL EqualizerControlChecks(void) {
+    int input = dup(STDIN_FILENO), control[2];
+    if (input < 0 || pipe(control) || dup2(control[0], STDIN_FILENO) < 0) abort();
+    DirectMediaProbe *probe = TestProbe();
+    LDACProfile profile;
+    if (!SelectProfile(48000, @"high", &profile)) abort();
+    probe.profile = profile;
+    probe.encoderMTU = 679;
+    SendControl(control[1], "eq 1000=6\n");
+    PollLiveControls(probe);
+    BOOL passed = Check(!probe.failed && fabs(LDACEqualizerResponseDB(&probe->equalizer, 1000)) < 0.05
+                        && fabs(LDACEqualizerResponseDB(&probe->equalizer, 100) + 6) < 0.5, "equalizer-command-sets-curve");
+    SendControl(control[1], "eq 1000=99\n");
+    PollLiveControls(probe);
+    passed &= Check(!probe.failed && fabs(LDACEqualizerResponseDB(&probe->equalizer, 100) + 6) < 0.5,
+                    "invalid-equalizer-command-keeps-curve-and-stream");
+    int pcm[2];
+    if (pipe(pcm) || fcntl(pcm[0], F_SETFL, O_NONBLOCK) != 0) abort();
+    probe.pcmFD = pcm[0];
+    LDACProfile faster;
+    if (!SelectProfile(96000, @"high", &faster)) abort();
+    passed &= Check(PrepareLiveRate(probe, faster) && probe->equalizer.sampleRate == 96000
+                    && fabs(LDACEqualizerResponseDB(&probe->equalizer, 1000)) < 0.05, "rate-change-rebuilds-equalizer");
+    SendControl(control[1], "eq off\n");
+    PollLiveControls(probe);
+    passed &= Check(!probe.failed && LDACEqualizerResponseDB(&probe->equalizer, 100) == 0, "equalizer-off-command-flattens");
+    if (dup2(input, STDIN_FILENO) < 0) abort();
+    close(input); close(control[0]); close(control[1]); close(pcm[0]); close(pcm[1]);
+    return passed;
+}
+
+static BOOL EqualizePCMChecks(void) {
+    LDACEqualizer equalizer;
+    LDACEqualizerCurve boost;
+    if (!LDACEqualizerParse("1000=12", &boost)) abort();
+    LDACEqualizerInit(&equalizer, 48000, &boost);
+    float pcm[256];
+    BOOL bounded = YES;
+    for (int block = 0; block < 50; block++) {
+        for (int sample = 0; sample < 256; sample++) pcm[sample] = (sample / 2 + block) % 24 < 12 ? 1 : -1;
+        bounded &= EqualizePCM(&equalizer, pcm, 128);
+        for (int sample = 0; sample < 256; sample++) bounded &= pcm[sample] >= -1 && pcm[sample] <= 1;
+    }
+    return Check(bounded, "equalized-pcm-stays-within-full-scale");
+}
+
+// Feeds a steady level through the live sender with Clear Bass at -12 dB, which lowers a steady
+// level by 12 dB, and checks what the encoder received, with and without the equalizer.
+static BOOL EqualizedSenderCheck(void) {
+    LDACEqualizerCurve curve;
+    if (!LDACEqualizerParse("bass=-12", &curve)) abort();
+    senderSourceLevel = 0.5f;
+    senderEqualizer = &curve;
+    BOOL sent = SenderCheck(NO, 1000, NO, 0);
+    float expected = 0.5f * powf(10, -12 / 20.0f);
+    BOOL passed = Check(sent && fabsf(checkedFirstSample - expected) < 0.01f, "live-sender-applies-equalizer");
+    senderEqualizer = NULL;
+    sent = SenderCheck(NO, 1000, NO, 0);
+    passed &= Check(sent && checkedFirstSample == 0.5f, "live-sender-without-equalizer-is-unchanged");
+    senderSourceLevel = 0;
+    return passed;
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     if (!ManualQualityChecks()) return 1;
@@ -975,7 +1049,8 @@ int main(void) {
         sender &= IndependentSourceCheck(NO, SourceBursts);
         sender &= IndependentSourceCheck(NO, SourceRecovery);
         sender &= IndependentSourceCheck(NO, SourceDeficit);
-        BOOL passed = refresh && lifecycle && daemon && policy && ring && sender;
+        BOOL equalizer = EqualizerControlChecks() && EqualizePCMChecks() && EqualizedSenderCheck();
+        BOOL passed = refresh && lifecycle && daemon && policy && ring && sender && equalizer;
         printf("MEDIA_LIFECYCLE_TESTS result=%s hardwareAccess=0\n", passed ? "PASS" : "FAIL");
         return passed ? 0 : 1;
     }
