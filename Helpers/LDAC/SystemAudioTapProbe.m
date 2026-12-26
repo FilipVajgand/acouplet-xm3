@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dispatch/dispatch.h>
+#include "LDACRealtimeThread.h"
 
 #ifndef ACOUPLET_AUDIO_HELPER_BUNDLE_ID
 #define ACOUPLET_AUDIO_HELPER_BUNDLE_ID "dev.baglayan.Acouplet.research.system-audio-tap"
@@ -439,6 +440,8 @@ static BOOL CaptureSourceIsRunning(AudioDeviceID device) {
 static BOOL StreamAudioWithClock(Capture *capture, int fd, double duration, pid_t parentPID, BOOL liveRate,
                                 UInt32 streamRate, BOOL *clockFrozen, BOOL (^quiesce)(void),
                                 AudioDeviceID aggregate, AudioDeviceIOProcID io, AudioDeviceID source) {
+    kern_return_t realtime = LDACMakeThreadRealtime();
+    if (realtime != KERN_SUCCESS) printf("PCM_THREAD realtimeStatus=%d\n", realtime);
     double deadline = duration ? MonotonicTime() + duration : INFINITY;
     enum { Running, Freezing, Frozen, Parked } state = Running;
     uint64_t parkStart = 0;
@@ -673,6 +676,23 @@ static void CheckCaptureEpochPCM(const float *pcm, UInt32 rate, uint64_t start, 
         if (rate == 96000) assert(pcm[frame * 2] == expected);
         else if (frame >= 256 && frame + 256 < frames) assert(fabs(pcm[frame * 2] - expected) < 0.0001);
     }
+}
+
+// A dispatch worker accepts the real-time policy but does not run with it, so this checks the policy
+// on the thread that the helper captures on.
+static void CheckCaptureThread(void) {
+    thread_time_constraint_policy_data_t policy;
+    mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+    boolean_t isDefault = FALSE;
+    Capture capture = {.capacity = 48000};
+    int pcm[2];
+    assert(pipe(pcm) == 0);
+    StreamAudio(&capture, pcm[1], 0.01, 0, NO, 48000);
+    close(pcm[0]);
+    close(pcm[1]);
+    assert(thread_policy_get(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                             (thread_policy_t)&policy, &count, &isDefault) == KERN_SUCCESS && !isDefault);
+    printf("CAPTURE_THREAD_CHECK passed: the capture thread runs with real-time priority.\n");
 }
 
 static void CheckCapturePark(void) {
@@ -1080,7 +1100,9 @@ int main(int argc, const char *argv[]) {
         if (argc == 2 && strcmp(argv[1], "--check-stream-rates") == 0) {
             setbuf(stdout, NULL);
             CheckStreamRates();
-            return CheckCaptureRateBoundary();
+            int boundary = CheckCaptureRateBoundary();
+            CheckCaptureThread();
+            return boundary;
         }
         int argumentCount = argc;
         NSString *deviceUID = nil;

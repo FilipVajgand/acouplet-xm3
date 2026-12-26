@@ -18,13 +18,16 @@ int main(int argc, const char *argv[]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             printf("MAIN_RUNLOOP_READY\n");
         });
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // A dedicated thread, because dispatch workers cannot run with real-time priority.
+        NSThread *captureThread = [[NSThread alloc] initWithBlock:^{
             int result = CaptureMain(argc, argv);
             dispatch_async(dispatch_get_main_queue(), ^{
                 status = result;
                 CFRunLoopStop(mainLoop);
             });
-        });
+        }];
+        captureThread.qualityOfService = NSQualityOfServiceUserInitiated;
+        [captureThread start];
         printf("MAIN_RUNLOOP_BEGIN captureThread=worker\n");
         CFRunLoopRun();
         CFRunLoopRemoveSource(mainLoop, source, kCFRunLoopDefaultMode);

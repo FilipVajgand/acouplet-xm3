@@ -177,7 +177,7 @@ def fixture(root, mode):
         configs[label] = plistlib.dumps({'Label': label, 'ProgramArguments': [program, '--background-service'], 'KeepAlive': True, 'OldConfiguration': 'preserve'})
         if mode in ('matching-plist', 'matching-plist-failure') and label == native_label:
             configs[label] = plistlib.dumps({
-                'KeepAlive': {'SuccessfulExit': False}, 'RunAtLoad': True, 'LimitLoadToSessionType': 'Aqua',
+                'KeepAlive': {'SuccessfulExit': False}, 'RunAtLoad': True, 'LimitLoadToSessionType': 'Aqua', 'ProcessType': 'Interactive',
                 'AssociatedBundleIdentifiers': ['dev.baglayan.Acouplet'],
                 'EnvironmentVariables': {'ACOUPLET_SERVICE_POLICY': 'successful-exit-v1'},
                 'ProgramArguments': [program, '--background-service'], 'Label': label,
@@ -291,7 +291,7 @@ for scenario in scenarios:
                 'Label': native_label,
                 'ProgramArguments': [str(native / 'Contents/MacOS/Acouplet'), '--background-service'],
                 'AssociatedBundleIdentifiers': ['dev.baglayan.Acouplet'],
-                'LimitLoadToSessionType': 'Aqua', 'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False},
+                'LimitLoadToSessionType': 'Aqua', 'ProcessType': 'Interactive', 'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False},
                 'EnvironmentVariables': {'ACOUPLET_SERVICE_POLICY': 'successful-exit-v1'},
             }, output
             assert not legacy.exists() and not (applications / 'XM5 Control.app').exists(), output

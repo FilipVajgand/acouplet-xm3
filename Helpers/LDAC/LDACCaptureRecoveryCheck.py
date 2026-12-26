@@ -37,7 +37,8 @@ converter = source[
         "static float IndexedSample("
     )
 ]
-stream = source[
+assert "LDACMakeThreadRealtime()" in source
+stream = "static kern_return_t LDACMakeThreadRealtime(void) { return KERN_SUCCESS; }\n" + source[
     source.index("static BOOL StreamAudioWithClock(") : source.index(
         "static void ReadCaptureFixture("
     )

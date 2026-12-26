@@ -14,9 +14,6 @@
 #include <math.h>
 #include <pthread.h>
 #include <pthread/qos.h>
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <mach/thread_policy.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +24,7 @@
 #include "ldacBT_ex.h"
 #include "AdaptiveLDAC/LDACAdaptivePolicy.h"
 #include "LDACEqualizer.h"
+#include "LDACRealtimeThread.h"
 
 #ifndef ACOUPLET_LDAC_PROBE_ONLY
 #define ACOUPLET_LDAC_PROBE_ONLY 1
@@ -262,6 +260,11 @@ static BOOL RecoveryChecks(void) {
 }
 
 enum { PCMBlockBytes = LDACBT_ENC_LSU * 8 };
+
+// When the source runs dry, the sender plays silence until the source has refilled the usual buffer
+// and kept it full for the settle time, which lets a held-up backlog arrive and be skipped.
+static const double PCMRefillSettleSeconds = 0.05;
+static const double PCMRefillLimitSeconds = 5;
 
 typedef struct {
     uint32_t sampleRate;
@@ -595,6 +598,7 @@ static BOOL SelfTest(void) {
 @property BOOL pcmStarted;
 @property BOOL pcmContinuous;
 @property NSUInteger pcmReserveBytes;
+@property BOOL pcmRefilling;
 @property BOOL pcmReady;
 @property BOOL pcmComplete;
 @property BOOL pcmEnded;
@@ -644,7 +648,7 @@ static BOOL SelfTest(void) {
     while (YES) {
         uint8_t discarded[4096];
         BOOL discarding = self.pcmComplete || (self.ratePaused && !self.ratePrepared);
-        if (!self.parkRequested && (!self.pcmStarted || (self.ratePaused && !self.rateDrainRequested)) && !discarding) {
+        if (!self.parkRequested && (!self.pcmStarted || self.pcmRefilling || (self.ratePaused && !self.rateDrainRequested)) && !discarding) {
             NSUInteger bytes = PCMSkipBytes(self.pcmBytes, self.profile.prefillBytes, UINT64_MAX);
             self.pcmHead = (self.pcmHead + bytes) % self.profile.capacityBytes;
             self.pcmBytes -= bytes;
@@ -1118,28 +1122,11 @@ static void ApplyLiveQuality(DirectMediaProbe *probe, LDACProfile *profile,
     }
 }
 
-// Under full CPU load a user-interactive thread can still wait 150 ms or more for a core, which
-// lets the LDAC backlog grow until the stream is dropped. The sender wakes about every millisecond
-// and does well under a millisecond of work per wake, so a time-constraint policy fits it.
-static kern_return_t MakeSenderRealtime(void) {
-    mach_timebase_info_data_t timebase;
-    if (mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.numer == 0) return KERN_FAILURE;
-    double ticksPerMillisecond = 1000000.0 * timebase.denom / timebase.numer;
-    thread_time_constraint_policy_data_t policy = {
-        .period = 0,
-        .computation = (uint32_t)(1 * ticksPerMillisecond),
-        .constraint = (uint32_t)(5 * ticksPerMillisecond),
-        .preemptible = TRUE,
-    };
-    return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
-                             (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-}
-
 static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain, uint32_t seconds) {
     probe.pcmStarted = YES;
     id activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"LDAC streaming"];
     int qos = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    kern_return_t realtime = MakeSenderRealtime();
+    kern_return_t realtime = LDACMakeThreadRealtime();
     printf("STREAM_ACTIVITY qosStatus=%d realtimeStatus=%d\n", qos, realtime);
     LDACProfile profile = probe.profile;
     if (probe->equalizer.sampleRate != profile.sampleRate) LDACEqualizerSetRate(&probe->equalizer, profile.sampleRate);
@@ -1185,6 +1172,8 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
     RecoveryState recovery = {0};
     BOOL limitStopped = NO;
     double lastLatenessAt = 0;
+    double refillStarted = 0, refillFullAt = 0;
+    uint64_t refillFrames = 0;
     double started = 0;
     do {
         if (probe.closed || probe.failed || fd < 0) break;
@@ -1243,6 +1232,7 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
             if (probe.ratePauseRequested && !probe.stopRequested) {
                 probe.ratePauseRequested = NO;
                 probe.ratePaused = YES;
+                probe.pcmRefilling = NO;
                 uint64_t discardedBeforePark = probe.pcmDiscardedBytes;
                 if (probe.parkRequested) {
                     probe.gain = probe.targetGain = 0;
@@ -1320,9 +1310,10 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
             if (!finishing) {
                 inputFrames = boundedInput ? (NSUInteger)MIN((uint64_t)128, targetSamples - sourceSamples) : 128;
                 NSUInteger requiredBytes = inputFrames * 8;
-                adaptiveSourceReady &= probe.pcmBytes >= requiredBytes;
+                if (draining) probe.pcmRefilling = NO;
+                adaptiveSourceReady &= !probe.pcmRefilling && probe.pcmBytes >= requiredBytes;
                 BOOL underflowBreached = NO;
-                while (probe.pcmBytes < requiredBytes && !probe.closed && !probe.failed && !probe.inputEnded && !probe.stopRequested && !probe.ratePauseRequested &&
+                while (!probe.pcmRefilling && probe.pcmBytes < requiredBytes && !probe.closed && !probe.failed && !probe.inputEnded && !probe.stopRequested && !probe.ratePauseRequested &&
                        draining == probe.rateDrainRequested &&
                        MonotonicTime() < due + 0.25 && MonotonicTime() < deadline) {
                     RecordSenderStage(&timing, SenderControl);
@@ -1359,7 +1350,26 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
                     RecordSenderStage(&timing, SenderOther);
                 }
                 if (probe.stopRequested || probe.ratePauseRequested || draining != probe.rateDrainRequested) continue;
-                if (probe.pcmBytes < requiredBytes || probe.closed || probe.failed || probe.inputEnded) {
+                double inputAt = MonotonicTime();
+                if (probe.pcmRefilling) {
+                    if (!refillFullAt && probe.pcmBytes >= profile.prefillBytes) refillFullAt = inputAt;
+                    if (refillFullAt && inputAt - refillFullAt >= PCMRefillSettleSeconds) {
+                        probe.pcmRefilling = NO;
+                        printf("PCM_REFILL_END silentFrames=%llu bufferedFrames=%lu seconds=%.6f\n",
+                               refillFrames, probe.pcmBytes / 8, inputAt - refillStarted);
+                    }
+                } else if (continuous && !draining && probe.pcmBytes < requiredBytes && !probe.closed && !probe.failed && !probe.inputEnded) {
+                    probe.pcmRefilling = YES;
+                    refillStarted = inputAt;
+                    refillFullAt = 0;
+                    refillFrames = 0;
+                    RecordBreach(&recovery, inputAt);
+                    lastLatenessAt = inputAt;
+                    printf("PCM_REFILL_BEGIN sourceSamples=%llu bufferedBytes=%lu late=%.6f\n",
+                           sourceSamples, probe.pcmBytes, inputAt - due);
+                }
+                BOOL starved = probe.pcmRefilling ? inputAt - refillStarted >= PCMRefillLimitSeconds : probe.pcmBytes < requiredBytes;
+                if (starved || probe.closed || probe.failed || probe.inputEnded) {
                     limitStopped = !probe.closed && !probe.failed && !probe.inputEnded;
                     if (limitStopped) {
                         double pollAt = MonotonicTime();
@@ -1379,7 +1389,9 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
                 double currentGain = probe.gain;
                 uint32_t rampRemaining = probe.gainRampRemaining;
                 RecordSenderStage(&timing, SenderEncode);
-                if (!ConvertRampedPCM(probe.pcmRing + probe.pcmHead, inputFrames, &currentGain, probe.targetGain, &rampRemaining, pcm)) {
+                static const uint8_t silence[PCMBlockBytes];
+                const uint8_t *input = probe.pcmRefilling ? silence : probe.pcmRing + probe.pcmHead;
+                if (!ConvertRampedPCM(input, inputFrames, &currentGain, probe.targetGain, &rampRemaining, pcm)) {
                     printf("PCM_FAILED reason=nonfinite sourceSamples=%llu gain=%.17g\n", sourceSamples, currentGain);
                     probe.failed = YES;
                     break;
@@ -1404,8 +1416,11 @@ static BOOL FeedLive(DirectMediaProbe *probe, CBL2CAPChannel *owned, double gain
                     owned.outgoingMTU, (NSUInteger)baseline, packet, &packetLength, &frames, &packetFormat)) break;
             RecordSenderStage(&timing, SenderOther);
             if (!flushing) {
-                probe.pcmHead = (probe.pcmHead + inputFrames * 8) % profile.capacityBytes;
-                probe.pcmBytes -= inputFrames * 8;
+                if (probe.pcmRefilling) refillFrames += inputFrames;
+                else {
+                    probe.pcmHead = (probe.pcmHead + inputFrames * 8) % profile.capacityBytes;
+                    probe.pcmBytes -= inputFrames * 8;
+                }
                 sourceSamples += inputFrames;
             }
             uint64_t packetSamples = (uint64_t)frames * profile.frameSamples;

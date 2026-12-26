@@ -43,6 +43,13 @@ static uint64_t checkedWarmBlocks;
 static float checkedFirstSample = NAN;
 static float senderSourceLevel;
 static const LDACEqualizerCurve *senderEqualizer;
+static BOOL gapRecording;
+static uint64_t gapSilentBlocks, gapAudioBlocks, gapSilentRuns, gapLastFrame;
+static BOOL gapOrdered, gapWasSilent;
+static double gapLastAudioAt;
+
+// Each test sample carries its own frame number, so the encoder input shows which audio was sent and when.
+static const double GapFrameScale = 1 << 20;
 
 static float ClockedSample(uint64_t frame, unsigned int channel) {
     return ((int)((frame * 17 + channel * 997) % 4093) - 2046) / 8192.0f;
@@ -65,6 +72,21 @@ static int CheckedEncode(HANDLE_LDAC_BT encoder, void *pcm, int *used,
         checkedWarmBlocks++;
     }
     if (pcm) checkedFirstSample = ((const float *)pcm)[0];
+    if (pcm && gapRecording) {
+        BOOL silent = YES;
+        for (unsigned int sample = 0; sample < 256; ++sample) silent &= ((const float *)pcm)[sample] == 0;
+        if (silent) {
+            gapSilentBlocks++;
+            gapSilentRuns += !gapWasSilent;
+        } else {
+            uint64_t frame = (uint64_t)llround(checkedFirstSample * GapFrameScale);
+            gapOrdered &= frame > gapLastFrame;
+            gapLastFrame = frame;
+            gapLastAudioAt = MonotonicTime();
+            gapAudioBlocks++;
+        }
+        gapWasSilent = silent;
+    }
     int result = ldacBT_encode(encoder, pcm, used, stream, bytes, frames);
     if (pcm && checkedProbe) checkedInputFrames += MIN((uint64_t)*used / 8, validFrames);
     return result;
@@ -1031,6 +1053,99 @@ static BOOL EqualizedSenderCheck(void) {
     return passed;
 }
 
+// Runs a source that stops delivering after one second. It then hands over everything it held back
+// (delivers), carries on without the missing audio (loses), or never returns.
+static BOOL SourceGapCheck(double gap, BOOL delivers, const char *name) {
+    int sockets[2], controls[2], pcm[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0 || pipe(controls) != 0 || pipe(pcm) != 0) abort();
+    int savedInput = dup(STDIN_FILENO);
+    if (savedInput < 0 || dup2(controls[0], STDIN_FILENO) < 0) abort();
+    LDACProfile profile;
+    if (!SelectProfile(48000, @"low", &profile)) abort();
+    DirectMediaProbe *probe = TestProbe();
+    probe.profile = profile;
+    probe.pcmRing = calloc(1, profile.capacityBytes);
+    probe.pcmBytes = profile.prefillBytes;
+    probe.pcmFD = pcm[0];
+    probe.pcmActive = YES;
+    if (!probe.pcmRing || fcntl(pcm[0], F_SETFL, O_NONBLOCK) != 0 || fcntl(pcm[1], F_SETFL, O_NONBLOCK) != 0) abort();
+    const uint64_t prefillFrames = profile.prefillBytes / 8;
+    for (uint64_t frame = 0; frame < prefillFrames; frame++)
+        for (unsigned int channel = 0; channel < 2; channel++)
+            ((float *)probe.pcmRing)[frame * 2 + channel] = (float)((frame + 1) / GapFrameScale);
+    probe.encoderMTU = 679;
+    probe.encoder = ldacBT_get_handle();
+    if (!probe.encoder || ldacBT_init_handle_encode(probe.encoder, 679, profile.eqmid,
+            LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_F32, profile.sampleRate) != 0) abort();
+    TestMediaChannel *channel = (TestMediaChannel *)TestChannel(0x19, 0x42, 679);
+    channel.socketFD = sockets[0];
+    RecordOwnedOpen(probe, (CBL2CAPChannel *)channel, 0);
+
+    const BOOL returns = isfinite(gap);
+    const double stopAt = returns ? 1 + gap + 1.5 : INFINITY, began = MonotonicTime();
+    atomic_bool finished = false;
+    atomic_bool *done = &finished;
+    int writer = pcm[1], reader = sockets[1], controlWriter = controls[1];
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        uint64_t frames = 0;
+        BOOL stopSent = NO;
+        while (!atomic_load(done)) {
+            double elapsed = MonotonicTime() - began;
+            if (!stopSent && elapsed >= stopAt) stopSent = write(controlWriter, "stop\n", 5) == 5;
+            BOOL held = elapsed >= 1 && elapsed < 1 + gap;
+            if (held || elapsed < (double)(frames + 480) / profile.sampleRate) { usleep(1000); continue; }
+            if (!delivers && elapsed >= 1 + gap && frames < (uint64_t)((1 + gap) * profile.sampleRate)) {
+                frames = (uint64_t)((1 + gap) * profile.sampleRate);
+                continue;
+            }
+            float source[480 * 2];
+            for (unsigned int frame = 0; frame < 480; frame++)
+                source[frame * 2] = source[frame * 2 + 1] = (float)((prefillFrames + frames + frame + 1) / GapFrameScale);
+            for (size_t offset = 0; offset < sizeof(source) && !atomic_load(done);) {
+                ssize_t count = write(writer, (uint8_t *)source + offset, sizeof(source) - offset);
+                if (count > 0) offset += (size_t)count;
+                else { struct pollfd writable = {writer, POLLOUT, 0}; poll(&writable, 1, 10); }
+            }
+            frames += 480;
+        }
+        close(writer);
+    });
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        uint8_t packet[4096];
+        while (recv(reader, packet, sizeof(packet), 0) > 0) {}
+    });
+    gapSilentBlocks = gapAudioBlocks = gapSilentRuns = gapLastFrame = 0;
+    gapOrdered = YES;
+    gapWasSilent = NO;
+    gapRecording = YES;
+    BOOL fed = FeedLive(probe, (CBL2CAPChannel *)channel, 1, 0);
+    gapRecording = NO;
+    double elapsed = MonotonicTime() - began;
+    atomic_store(done, true);
+    shutdown(sockets[0], SHUT_RDWR);
+    if (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) abort();
+    double silence = (double)gapSilentBlocks * 128 / profile.sampleRate;
+    // The first frame plays at the start, so normal playback keeps this at zero.
+    double delay = gapLastAudioAt - began - (double)gapLastFrame / profile.sampleRate;
+    BOOL accounted = profile.prefillBytes + probe.pcmReadBytes ==
+        gapAudioBlocks * PCMBlockBytes + probe.pcmBytes + probe.pcmDiscardedBytes;
+    BOOL passed = gapOrdered && accounted && gapSilentRuns == 1;
+    if (returns) {
+        // The buffer covers the first quarter second. Lost audio also has to refill it afterwards.
+        double expected = gap - 0.25 + (delivers ? 0 : 0.25);
+        passed &= fed && !probe.failed && silence > expected - 0.05 && silence < expected + 0.2 && fabs(delay) < 0.05;
+    } else {
+        passed &= !fed && elapsed > 5 && elapsed < 8;
+    }
+    printf("SOURCE_GAP gap=%.1f fed=%d failed=%d silence=%.3f runs=%llu delay=%.3f ordered=%d accounted=%d elapsed=%.3f\n",
+           gap, fed, probe.failed, silence, gapSilentRuns, delay, gapOrdered, accounted, elapsed);
+    if (dup2(savedInput, STDIN_FILENO) < 0) abort();
+    close(savedInput); close(controls[0]); close(controls[1]);
+    close(sockets[0]); close(sockets[1]);
+    return Check(passed, name);
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     if (!ManualQualityChecks()) return 1;
@@ -1059,6 +1174,9 @@ int main(void) {
         sender &= IndependentSourceCheck(NO, SourceBursts);
         sender &= IndependentSourceCheck(NO, SourceRecovery);
         sender &= IndependentSourceCheck(NO, SourceDeficit);
+        sender &= SourceGapCheck(2.5, YES, "source-stall-plays-silence-then-resumes-without-delay");
+        sender &= SourceGapCheck(0.9, NO, "lost-source-audio-plays-silence-then-resumes");
+        sender &= SourceGapCheck(INFINITY, NO, "dead-source-still-ends-the-stream");
         BOOL equalizer = EqualizerControlChecks() && EqualizePCMChecks() && EqualizedSenderCheck();
         BOOL passed = refresh && lifecycle && daemon && policy && ring && sender && equalizer;
         printf("MEDIA_LIFECYCLE_TESTS result=%s hardwareAccess=0\n", passed ? "PASS" : "FAIL");
