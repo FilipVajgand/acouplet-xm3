@@ -22721,6 +22721,635 @@
           }
         }
       }
+    },
+    "Graphic EQ": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Graphic EQ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grafik Ekolayzır"
+          }
+        }
+      }
+    },
+    "Headphone EQ": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Headphone EQ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kulaklık Ekolayzırı"
+          }
+        }
+      }
+    },
+    "Saved Graphic EQs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Graphic EQs"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayıtlı Grafik Ekolayzırlar"
+          }
+        }
+      }
+    },
+    "Preamp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preamp"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ön Yükseltici"
+          }
+        }
+      }
+    },
+    "Automatic preamp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic preamp"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otomatik ön yükseltici"
+          }
+        }
+      }
+    },
+    "Lowers the sound only by what the boosts add to typical music. A limiter catches the peaks.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lowers the sound only by what the boosts add to typical music. A limiter catches the peaks."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sesi yalnızca yükseltilen bantların tipik bir müziğe eklediği kadar kısar. Tepe noktalarını bir sınırlayıcı yakalar."
+          }
+        }
+      }
+    },
+    "Boosts can reach %@ over full volume, so loud passages will be held back. Lower the preamp to avoid that.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boosts can reach %@ over full volume, so loud passages will be held back. Lower the preamp to avoid that."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yükseltmeler tam ses düzeyini %@ aşabilir; bu yüzden yüksek sesli bölümler sınırlanır. Bunu önlemek için ön yükselticiyi kısın."
+          }
+        }
+      }
+    },
+    "%@ dB": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ dB"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ dB"
+          }
+        }
+      }
+    },
+    "Paste": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yapıştır"
+          }
+        }
+      }
+    },
+    "Open File…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open File…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dosya Aç…"
+          }
+        }
+      }
+    },
+    "Undo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geri Al"
+          }
+        }
+      }
+    },
+    "Paste a headphone measurement or an AutoEq equalizer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste a headphone measurement or an AutoEq equalizer."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir kulaklık ölçümü veya AutoEq ekolayzırı yapıştırın."
+          }
+        }
+      }
+    },
+    "Open a headphone measurement or an AutoEq equalizer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a headphone measurement or an AutoEq equalizer."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir kulaklık ölçümü veya AutoEq ekolayzırı açın."
+          }
+        }
+      }
+    },
+    "Applied to LDAC audio.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied to LDAC audio."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LDAC sesine uygulanıyor."
+          }
+        }
+      }
+    },
+    "Works while LDAC plays. Over AAC and SBC, the headphones use their own equalizer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Works while LDAC plays. Over AAC and SBC, the headphones use their own equalizer."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LDAC çalarken çalışır. AAC ve SBC’de kulaklık kendi ekolayzırını kullanır."
+          }
+        }
+      }
+    },
+    "Off. The headphones’ own equalizer is used instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off. The headphones’ own equalizer is used instead."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kapalı. Bunun yerine kulaklığın kendi ekolayzırı kullanılıyor."
+          }
+        }
+      }
+    },
+    "Off. The headphones’ preset “%@” is used instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off. The headphones’ preset “%@” is used instead."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kapalı. Bunun yerine kulaklığın “%@” önayarı kullanılıyor."
+          }
+        }
+      }
+    },
+    "Nothing to paste. Copy a measurement or an equalizer first.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to paste. Copy a measurement or an equalizer first."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yapıştırılacak bir şey yok. Önce bir ölçüm veya ekolayzır kopyalayın."
+          }
+        }
+      }
+    },
+    "Equalizer response": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Equalizer response"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekolayzır tepkisi"
+          }
+        }
+      }
+    },
+    "From %@ to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From %@ to %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ile %@ arası"
+          }
+        }
+      }
+    },
+    "This isn’t a headphone measurement or an AutoEq equalizer. The sliders have not changed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This isn’t a headphone measurement or an AutoEq equalizer. The sliders have not changed."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu bir kulaklık ölçümü veya AutoEq ekolayzırı değil. Kaydırıcılar değişmedi."
+          }
+        }
+      }
+    },
+    "The curve has to cover at least 100 Hz to 8 kHz. The sliders have not changed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The curve has to cover at least 100 Hz to 8 kHz. The sliders have not changed."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eğri en az 100 Hz ile 8 kHz arasını kapsamalıdır. Kaydırıcılar değişmedi."
+          }
+        }
+      }
+    },
+    "The filter type “%@” is not supported. The sliders have not changed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The filter type “%@” is not supported. The sliders have not changed."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” filtre türü desteklenmiyor. Kaydırıcılar değişmedi."
+          }
+        }
+      }
+    },
+    "Imported a headphone measurement, corrected towards a neutral sound.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported a headphone measurement, corrected towards a neutral sound."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kulaklık ölçümü içe aktarıldı ve doğal bir sese doğru düzeltildi."
+          }
+        }
+      }
+    },
+    "Imported an equalizer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported an equalizer."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ekolayzır içe aktarıldı."
+          }
+        }
+      }
+    },
+    "The graphic EQ is playing instead. Choose Apply to use these bands.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The graphic EQ is playing instead. Choose Apply to use these bands."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şu anda grafik ekolayzır çalıyor. Bu bantları kullanmak için Uygula’yı seçin."
+          }
+        }
+      }
+    },
+    "Paste or open a headphone measurement (frequency,raw) or an AutoEq GraphicEQ, ParametricEQ or FixedBandEQ file. A measurement is corrected towards a neutral sound. Importing uses 31 bands.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste or open a headphone measurement (frequency,raw) or an AutoEq GraphicEQ, ParametricEQ or FixedBandEQ file. A measurement is corrected towards a neutral sound. Importing uses 31 bands."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir kulaklık ölçümü (frequency,raw) ya da AutoEq GraphicEQ, ParametricEQ veya FixedBandEQ dosyası yapıştırın veya açın. Ölçümler doğal bir sese doğru düzeltilir. İçe aktarma 31 bant kullanır."
+          }
+        }
+      }
+    },
+    "%lld Bands": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Bands"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Bant"
+          }
+        }
+      }
+    },
+    "Other Number": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other Number"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Başka Sayı"
+          }
+        }
+      }
+    },
+    "Lowest": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lowest"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Düşük"
+          }
+        }
+      }
+    },
+    "Highest": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highest"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En Yüksek"
+          }
+        }
+      }
+    },
+    "Click a frequency under a slider to move that band.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click a frequency under a slider to move that band."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir bandı taşımak için kaydırıcısının altındaki frekansa tıklayın."
+          }
+        }
+      }
+    },
+    "Use 20 Hz to 20 kHz, with at least a semitone between bands.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use 20 Hz to 20 kHz, with at least a semitone between bands."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "20 Hz ile 20 kHz arasını kullanın ve bantlar arasında en az yarım ton bırakın."
+          }
+        }
+      }
+    },
+    "Change this band’s frequency": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change this band’s frequency"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu bandın frekansını değiştir"
+          }
+        }
+      }
+    },
+    "Frequency: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frequency: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Frekans: %@"
+          }
+        }
+      }
+    },
+    "Band Frequency": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Band Frequency"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bant Frekansı"
+          }
+        }
+      }
+    },
+    "Change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Değiştir"
+          }
+        }
+      }
     }
   },
   "version": "1.1"

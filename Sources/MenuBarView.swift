@@ -760,6 +760,39 @@ struct MenuBarView: View {
         .tint(.primary)
     }
 
+    private enum EqualizerChoice: Hashable {
+        case graphic
+        case preset(UInt8?)
+    }
+
+    /// The graphic equalizer applies to LDAC audio, so it is only a choice while LDAC plays.
+    private var offersGraphicEqualizer: Bool {
+        #if ACOUPLET_PUBLIC_APIS_ONLY
+        false
+        #else
+        retainedHeadphoneControls == nil && headphones.isStreamingLDAC && headphones.supportsGraphicEqualizer
+        #endif
+    }
+
+    private var isGraphicEqualizerSelected: Bool {
+        #if ACOUPLET_PUBLIC_APIS_ONLY
+        false
+        #else
+        offersGraphicEqualizer && settings.graphicEqualizer.isEnabled
+        #endif
+    }
+
+    private func select(_ choice: EqualizerChoice) {
+        switch choice {
+        case .graphic:
+            #if !ACOUPLET_PUBLIC_APIS_ONLY
+            settings.graphicEqualizer.isEnabled = true
+            #endif
+        case let .preset(preset):
+            if let preset { headphones.setEqualizerPreset(preset) }
+        }
+    }
+
     private func equalizer(_ equalizer: SonyEqualizer) -> some View {
         let presets = equalizer.capabilities?.presets ?? []
         return VStack(alignment: .leading, spacing: 6) {
@@ -767,15 +800,22 @@ struct MenuBarView: View {
                 Text("Equalizer")
                 Spacer()
                 Picker("Equalizer", selection: Binding(
-                    get: { retainedHeadphoneControls.map(\.equalizer.presetID) ?? headphones.equalizer.presetID },
-                    set: { if let preset = $0 { headphones.setEqualizerPreset(preset) } }
+                    get: {
+                        if isGraphicEqualizerSelected { return EqualizerChoice.graphic }
+                        return .preset(retainedHeadphoneControls.map(\.equalizer.presetID) ?? headphones.equalizer.presetID)
+                    },
+                    set: { select($0) }
                 )) {
+                    if offersGraphicEqualizer {
+                        Text("Graphic EQ").tag(EqualizerChoice.graphic)
+                        Divider()
+                    }
                     if !presets.contains(where: { $0.id == equalizer.presetID }) {
                         Text(equalizer.presetTitle ?? String(localized: "Loading…"))
-                            .tag(equalizer.presetID).disabled(true)
+                            .tag(EqualizerChoice.preset(equalizer.presetID)).disabled(true)
                     }
                     ForEach(presets) { preset in
-                        Text(preset.title).tag(Optional(preset.id))
+                        Text(preset.title).tag(EqualizerChoice.preset(preset.id))
                             .disabled(!headphones.equalizerPresetIsAvailable(preset.id))
                     }
                 }
@@ -824,6 +864,19 @@ struct MenuBarView: View {
             Menu {
                 Button("Custom Equalizer…", action: showEqualizer)
                     .disabled(locksHeadphoneControls)
+                #if !ACOUPLET_PUBLIC_APIS_ONLY
+                if headphones.supportsGraphicEqualizer {
+                    Menu("Saved Graphic EQs") {
+                        ForEach(settings.builtInGraphicEqualizerPresets) { preset in
+                            Button(preset.name) { settings.applyGraphicEqualizerPreset(preset) }
+                        }
+                        ForEach(settings.graphicEqualizerPresets) { preset in
+                            Button(preset.name) { settings.applyGraphicEqualizerPreset(preset) }
+                        }
+                    }
+                    .disabled(!headphones.isStreamingLDAC)
+                }
+                #endif
                 if !settings.equalizerProfiles.isEmpty {
                     Menu("Saved Equalizers") {
                         ForEach(settings.equalizerProfiles) { profile in

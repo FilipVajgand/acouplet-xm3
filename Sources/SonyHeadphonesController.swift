@@ -385,7 +385,14 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     /// selection Acouplet applies to the audio instead, as the headphones would report it: the preset,
     /// the level count, then the levels.
     @Published private var ldacEqualizerReport: [UInt8]?
-    private var isStreamingLDAC = false
+    @Published private(set) var isStreamingLDAC = false
+    #if !ACOUPLET_PUBLIC_APIS_ONLY
+    /// The graphic equalizer's curve while it is on. During LDAC it replaces the headphones' own selection.
+    @Published var graphicEqualizerCommand: String?
+    /// Sent when a preset or curve of the headphones is chosen during LDAC, which takes over from the
+    /// graphic equalizer.
+    let headphoneEqualizerChoices = PassthroughSubject<Void, Never>()
+    #endif
     private var learnedEqualizerLevels: [UInt8: [UInt8]] = [:]
     private var pendingEqualizerRestore: [UInt8]?
     private var pendingManualEqualizerRestore: [UInt8]?
@@ -5401,6 +5408,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     func setEqualizerPreset(_ preset: UInt8) {
         if ldacEqualizerReport != nil {
             guard equalizer.presetPayload(preset) != nil, let levels = equalizerLevels(for: preset) else { return }
+            headphoneEqualizerChosen()
             applyLDACEqualizer([preset, UInt8(levels.count)] + levels)
             return
         }
@@ -7345,6 +7353,7 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
     func setCustomEqualizer(_ settings: EqualizerSettings) {
         if ldacEqualizerReport != nil {
             guard let payload = equalizer.settingsPayload(settings) else { return }
+            headphoneEqualizerChosen()
             applyLDACEqualizer([EqualizerPreset.manual.rawValue] + payload.dropFirst(3))
             return
         }
@@ -12670,8 +12679,21 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
             && equalizer.flatSettings?.layout == SonyEqualizerBand.legacy
     }
 
+    #if !ACOUPLET_PUBLIC_APIS_ONLY
+    /// Whether the graphic equalizer can replace the headphones' own. It doesn't depend on what the
+    /// headphones report, so it keeps playing when the control link drops during LDAC.
+    var supportsGraphicEqualizer: Bool { deviceModel == .whXM3 }
+
+    var isPlayingGraphicEqualizer: Bool {
+        isStreamingLDAC && supportsGraphicEqualizer && graphicEqualizerCommand != nil
+    }
+    #endif
+
     /// The curve for the LDAC media helper while Acouplet applies the equalizer, otherwise nil.
     var ldacEqualizerCurve: String? {
+        #if !ACOUPLET_PUBLIC_APIS_ONLY
+        if isPlayingGraphicEqualizer { return graphicEqualizerCommand }
+        #endif
         guard ldacEqualizerReport != nil else { return nil }
         return equalizer.settings?.ldacEqualizerCommand ?? "off"
     }
@@ -12705,6 +12727,12 @@ final class SonyHeadphonesController: NSObject, ObservableObject {
         }
         equalizerRestoreWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + ldacEqualizerRestoreDelay, execute: work)
+    }
+
+    private func headphoneEqualizerChosen() {
+        #if !ACOUPLET_PUBLIC_APIS_ONLY
+        headphoneEqualizerChoices.send()
+        #endif
     }
 
     private func engageLDACEqualizer() {

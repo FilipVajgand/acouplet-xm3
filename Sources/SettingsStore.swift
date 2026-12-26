@@ -8,6 +8,14 @@ struct SavedEqualizerProfile: Codable, Equatable, Identifiable, Sendable {
     var settings: EqualizerSettings
 }
 
+#if !ACOUPLET_PUBLIC_APIS_ONLY
+struct SavedGraphicEqualizer: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var name: String
+    var settings: GraphicEqualizerSettings
+}
+#endif
+
 enum AppLanguage: String, CaseIterable, Sendable {
     case system
     case english = "en"
@@ -89,6 +97,15 @@ final class SettingsStore: ObservableObject {
         didSet { persist(equalizerProfiles, forKey: Keys.equalizerProfiles) }
     }
 
+    #if !ACOUPLET_PUBLIC_APIS_ONLY
+    @Published var graphicEqualizer: GraphicEqualizerSettings {
+        didSet { if graphicEqualizer != oldValue { persist(graphicEqualizer, forKey: Keys.graphicEqualizer) } }
+    }
+    @Published private(set) var graphicEqualizerPresets: [SavedGraphicEqualizer] {
+        didSet { persist(graphicEqualizerPresets, forKey: Keys.graphicEqualizerPresets) }
+    }
+    #endif
+
     let defaults: UserDefaults
     private var equalizerDeviceAddress: String?
     private var equalizerDraftsByDevice: [String: EqualizerSettings]
@@ -127,6 +144,13 @@ final class SettingsStore: ObservableObject {
         customEqualizerDraft = Self.decode(EqualizerSettings.self, from: defaults.data(forKey: Keys.customEqualizerDraft)) ?? .flat
         equalizerDraftsByDevice = Self.decode([String: EqualizerSettings].self, from: defaults.data(forKey: Keys.equalizerDraftsByDevice)) ?? [:]
         equalizerProfiles = Self.decode([SavedEqualizerProfile].self, from: defaults.data(forKey: Keys.equalizerProfiles)) ?? []
+        #if !ACOUPLET_PUBLIC_APIS_ONLY
+        graphicEqualizer = Self.decode(GraphicEqualizerSettings.self, from: defaults.data(forKey: Keys.graphicEqualizer))
+            ?? GraphicEqualizerSettings()
+        // The built-in presets were saved ones first. An unchanged copy would only show the same curve twice.
+        graphicEqualizerPresets = (Self.decode([SavedGraphicEqualizer].self, from: defaults.data(forKey: Keys.graphicEqualizerPresets)) ?? [])
+            .filter { saved in !SavedGraphicEqualizer.builtIn.contains { $0.id == saved.id && $0.settings == saved.settings } }
+        #endif
         refreshLaunchStatus()
     }
 
@@ -227,10 +251,14 @@ final class SettingsStore: ObservableObject {
     }
 
     func equalizerProfileName(for proposedName: String) -> String {
+        presetName(for: proposedName, existing: equalizerProfiles.map(\.name))
+    }
+
+    private func presetName(for proposedName: String, existing: [String]) -> String {
         let trimmed = proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return String(trimmed.prefix(32)) }
         var number = 1
-        while equalizerProfiles.contains(where: { $0.name.localizedCaseInsensitiveCompare(String(localized: "My EQ \(number)")) == .orderedSame }) {
+        while existing.contains(where: { $0.localizedCaseInsensitiveCompare(String(localized: "My EQ \(number)")) == .orderedSame }) {
             number += 1
         }
         return String(localized: "My EQ \(number)")
@@ -239,6 +267,45 @@ final class SettingsStore: ObservableObject {
     func deleteEqualizerProfile(id: UUID) {
         equalizerProfiles.removeAll { $0.id == id }
     }
+
+    #if !ACOUPLET_PUBLIC_APIS_ONLY
+    /// The built-in presets, except those whose name a saved preset uses.
+    var builtInGraphicEqualizerPresets: [SavedGraphicEqualizer] {
+        SavedGraphicEqualizer.builtIn.filter { preset in
+            !graphicEqualizerPresets.contains { $0.name.localizedCaseInsensitiveCompare(preset.name) == .orderedSame }
+        }
+    }
+
+    /// The saved preset that saving under this name would replace.
+    func graphicEqualizerPreset(named proposedName: String) -> SavedGraphicEqualizer? {
+        let name = presetName(for: proposedName, existing: graphicEqualizerPresets.map(\.name))
+        return graphicEqualizerPresets.first { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    @discardableResult
+    func saveGraphicEqualizerPreset(named proposedName: String) -> SavedGraphicEqualizer {
+        if let existing = graphicEqualizerPreset(named: proposedName),
+           let index = graphicEqualizerPresets.firstIndex(where: { $0.id == existing.id }) {
+            graphicEqualizerPresets[index].settings = graphicEqualizer
+            return graphicEqualizerPresets[index]
+        }
+        let name = presetName(for: proposedName, existing: graphicEqualizerPresets.map(\.name))
+        let preset = SavedGraphicEqualizer(id: UUID(), name: name, settings: graphicEqualizer)
+        graphicEqualizerPresets.append(preset)
+        return preset
+    }
+
+    func deleteGraphicEqualizerPreset(id: UUID) {
+        graphicEqualizerPresets.removeAll { $0.id == id }
+    }
+
+    /// Loads a preset and turns the equalizer on, whatever it was when the preset was saved.
+    func applyGraphicEqualizerPreset(_ preset: SavedGraphicEqualizer) {
+        var settings = preset.settings
+        settings.isEnabled = true
+        graphicEqualizer = settings
+    }
+    #endif
 
     private func persist<T: Encodable>(_ value: T, forKey key: String) {
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
@@ -266,6 +333,8 @@ final class SettingsStore: ObservableObject {
         static let customEqualizerDraft = "preferences.customEqualizerDraft"
         static let equalizerDraftsByDevice = "preferences.equalizerDraftsByDevice"
         static let equalizerProfiles = "preferences.equalizerProfiles"
+        static let graphicEqualizer = "preferences.graphicEqualizer"
+        static let graphicEqualizerPresets = "preferences.graphicEqualizerPresets"
     }
 }
 

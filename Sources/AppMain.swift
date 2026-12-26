@@ -28,11 +28,20 @@ struct AcoupletApp: App {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
+    @ViewBuilder
+    private var equalizerWindow: some View {
+        #if ACOUPLET_PUBLIC_APIS_ONLY
+        EqualizerEditorView()
+        #else
+        EqualizerWindowView()
+        #endif
+    }
+
     var body: some Scene {
         let _ = registerNavigation()
         Window("Equalizer", id: "equalizer") {
             SelectedDeviceView(devices: appDelegate.environment.devices) {
-                EqualizerEditorView()
+                equalizerWindow
                     .environmentObject(appDelegate.environment.settings)
             }
         }

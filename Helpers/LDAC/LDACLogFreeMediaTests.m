@@ -958,6 +958,10 @@ static void SendControl(int control, const char *command) {
     if (write(control, command, strlen(command)) != (ssize_t)strlen(command)) abort();
 }
 
+static double EqualizerLiftDB(DirectMediaProbe *probe) {
+    return LDACEqualizerResponseDB(&probe->equalizer, 1000) - LDACEqualizerResponseDB(&probe->equalizer, 50);
+}
+
 static BOOL EqualizerControlChecks(void) {
     int input = dup(STDIN_FILENO), control[2];
     if (input < 0 || pipe(control) || dup2(control[0], STDIN_FILENO) < 0) abort();
@@ -968,11 +972,10 @@ static BOOL EqualizerControlChecks(void) {
     probe.encoderMTU = 679;
     SendControl(control[1], "eq 1000=6\n");
     PollLiveControls(probe);
-    BOOL passed = Check(!probe.failed && fabs(LDACEqualizerResponseDB(&probe->equalizer, 1000)) < 0.05
-                        && fabs(LDACEqualizerResponseDB(&probe->equalizer, 100) + 6) < 0.5, "equalizer-command-sets-curve");
+    BOOL passed = Check(!probe.failed && fabs(EqualizerLiftDB(probe) - 6) < 0.1, "equalizer-command-sets-curve");
     SendControl(control[1], "eq 1000=99\n");
     PollLiveControls(probe);
-    passed &= Check(!probe.failed && fabs(LDACEqualizerResponseDB(&probe->equalizer, 100) + 6) < 0.5,
+    passed &= Check(!probe.failed && fabs(EqualizerLiftDB(probe) - 6) < 0.1,
                     "invalid-equalizer-command-keeps-curve-and-stream");
     int pcm[2];
     if (pipe(pcm) || fcntl(pcm[0], F_SETFL, O_NONBLOCK) != 0) abort();
@@ -980,7 +983,14 @@ static BOOL EqualizerControlChecks(void) {
     LDACProfile faster;
     if (!SelectProfile(96000, @"high", &faster)) abort();
     passed &= Check(PrepareLiveRate(probe, faster) && probe->equalizer.sampleRate == 96000
-                    && fabs(LDACEqualizerResponseDB(&probe->equalizer, 1000)) < 0.05, "rate-change-rebuilds-equalizer");
+                    && fabs(EqualizerLiftDB(probe) - 6) < 0.1, "rate-change-rebuilds-equalizer");
+    // The longest command the app can send: 31 bands with every value at full length.
+    NSMutableString *longest = [NSMutableString stringWithString:@"eq preamp=-12.5 q=4.3"];
+    for (int band = 0; band < 31; band++) [longest appendFormat:@" %.1f=%.1f", 20 * pow(2, band / 3.0), band % 2 ? -11.9 : 11.9];
+    SendControl(control[1], [longest stringByAppendingString:@"\n"].UTF8String);
+    PollLiveControls(probe);
+    passed &= Check(!probe.failed && LDACEqualizerTarget(&probe->equalizer)->count == 31
+                    && LDACEqualizerPreGainDB(&probe->equalizer) == -12.5, "full-graphic-equalizer-command-fits");
     SendControl(control[1], "eq off\n");
     PollLiveControls(probe);
     passed &= Check(!probe.failed && LDACEqualizerResponseDB(&probe->equalizer, 100) == 0, "equalizer-off-command-flattens");

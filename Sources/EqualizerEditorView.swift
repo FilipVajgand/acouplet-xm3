@@ -6,6 +6,8 @@ struct EqualizerEditorView: View {
     @EnvironmentObject private var headphones: SonyHeadphonesController
     @EnvironmentObject private var settings: SettingsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Set when the window can switch between these bands and the graphic equalizer.
+    var showsHeadphoneBands: Binding<Bool>?
     @State private var profileName = ""
     @State private var presetChange: PresetChange?
     @State private var confirmationWidth: CGFloat?
@@ -38,6 +40,9 @@ struct EqualizerEditorView: View {
     var body: some View {
         Form {
             Section {
+                #if !ACOUPLET_PUBLIC_APIS_ONLY
+                if let showsHeadphoneBands { EqualizerKindPicker(showsHeadphoneBands: showsHeadphoneBands) }
+                #endif
                 LabeledContent("Device") {
                     Text(headphones.deviceName).foregroundStyle(.primary)
                 }
@@ -205,8 +210,17 @@ struct EqualizerEditorView: View {
         canRead && !ultEditingUnavailable && headphones.equalizer.settingsPayload(editorDraft) != nil
     }
 
+    /// The graphic equalizer replaces these bands until one of them is applied.
+    private var isReplacedByGraphicEqualizer: Bool {
+        #if ACOUPLET_PUBLIC_APIS_ONLY
+        false
+        #else
+        headphones.isPlayingGraphicEqualizer
+        #endif
+    }
+
     private var isApplied: Bool {
-        (headphones.equalizer.supportsULT || headphones.equalizerPreset == .manual)
+        !isReplacedByGraphicEqualizer && (headphones.equalizer.supportsULT || headphones.equalizerPreset == .manual)
             && headphones.equalizer.settings == editorDraft
     }
 
@@ -233,6 +247,8 @@ struct EqualizerEditorView: View {
                     Text("Custom equalizer controls are not available for this device.")
                 } else if !canApply {
                     Text("This draft uses a different equalizer layout. Sync to use this device’s settings.")
+                } else if isReplacedByGraphicEqualizer {
+                    Text("The graphic EQ is playing instead. Choose Apply to use these bands.")
                 } else if isApplied {
                     Text("Applied to headphones.")
                 } else {
@@ -328,7 +344,7 @@ struct EqualizerEditorView: View {
     }
 }
 
-private struct EqualizerScreenSizeReader: NSViewRepresentable {
+struct EqualizerScreenSizeReader: NSViewRepresentable {
     let onChange: (CGSize) -> Void
 
     func makeNSView(context: Context) -> ScreenSizeView {

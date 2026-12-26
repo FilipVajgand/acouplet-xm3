@@ -59,6 +59,23 @@ final class AppEnvironment {
             .removeDuplicates()
             .sink { [weak ldac] configuration in ldac?.updateConfiguration(configuration) }
             .store(in: &cancellables)
+        // Dragging a slider changes the curve many times a second, so only the latest is sent on.
+        settings.$graphicEqualizer
+            .map { $0.isEnabled ? $0.command : nil }
+            .removeDuplicates()
+            .throttle(for: .milliseconds(50), scheduler: DispatchQueue.main, latest: true)
+            .combineLatest(devices.$controllers)
+            .sink { command, controllers in
+                for controller in controllers where controller.graphicEqualizerCommand != command {
+                    controller.graphicEqualizerCommand = command
+                }
+            }
+            .store(in: &cancellables)
+        devices.$controllers
+            .map { Publishers.MergeMany($0.map(\.headphoneEqualizerChoices)) }
+            .switchToLatest()
+            .sink { [weak settings] in settings?.graphicEqualizer.isEnabled = false }
+            .store(in: &cancellables)
         settings.$experimentalLDACEnabled
             .removeDuplicates()
             .sink { [weak ldac] enabled in

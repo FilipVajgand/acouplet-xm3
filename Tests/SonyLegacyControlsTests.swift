@@ -2058,6 +2058,52 @@ final class SonyLegacyControllerTests: XCTestCase {
         XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0xFF, 6, 13, 8, 10, 11, 14, 4])
     }
 
+    func testGraphicEqualizerReplacesTheWHXM3SelectionOnlyDuringLDAC() {
+        let controller = makeXM3EqualizerController()
+        defer { controller.simulateControlLoss() }
+        var choices = 0
+        let observation = controller.headphoneEqualizerChoices.sink { choices += 1 }
+        defer { observation.cancel() }
+        controller.graphicEqualizerCommand = "q=3 1000=2"
+        XCTAssertTrue(controller.supportsGraphicEqualizer)
+        XCTAssertFalse(controller.isPlayingGraphicEqualizer)
+        XCTAssertNil(controller.ldacEqualizerCurve)
+        controller.setEqualizerPreset(.bassBoost)
+        XCTAssertEqual(choices, 0, "Outside LDAC the two equalizers don't compete")
+        controller.setLDACStreaming(true)
+        XCTAssertTrue(controller.isPlayingGraphicEqualizer)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "q=3 1000=2")
+        XCTAssertEqual(controller.equalizerPreset, .bassBoost)
+        XCTAssertEqual(choices, 0)
+
+        controller.setEqualizerPreset(.bright)
+        XCTAssertEqual(choices, 1)
+        controller.graphicEqualizerCommand = nil
+        XCTAssertFalse(controller.isPlayingGraphicEqualizer)
+        XCTAssertEqual(controller.ldacEqualizerCurve, "bass=-1 400=0 1000=5 2500=7 6300=7 16000=9")
+        let curve = EqualizerSettings(clearBass: 1, bands: [0, 0, 0, 0, 0])
+        controller.setCustomEqualizer(curve)
+        XCTAssertEqual(choices, 1, "Custom bands need the Manual preset first")
+        controller.setEqualizerPreset(.manual)
+        XCTAssertEqual(choices, 2)
+        controller.setCustomEqualizer(curve)
+        XCTAssertEqual(choices, 3)
+
+        controller.graphicEqualizerCommand = "off"
+        XCTAssertEqual(controller.ldacEqualizerCurve, "off", "A flat graphic equalizer still replaces the preset")
+        controller.setLDACStreaming(false)
+        XCTAssertNil(controller.ldacEqualizerCurve)
+        XCTAssertFalse(controller.isPlayingGraphicEqualizer)
+    }
+
+    func testGraphicEqualizerKeepsPlayingWhenTheControlLinkDrops() {
+        let controller = makeXM3EqualizerController()
+        controller.graphicEqualizerCommand = "q=3 1000=2"
+        controller.setLDACStreaming(true)
+        controller.simulateControlLoss()
+        XCTAssertEqual(controller.ldacEqualizerCurve, "q=3 1000=2")
+    }
+
     func testOtherModelsKeepTheirOwnEqualizerDuringLDAC() {
         let controller = makeController(supportsEqualizer: true)
         defer { controller.simulateControlLoss() }
@@ -2067,7 +2113,10 @@ final class SonyLegacyControllerTests: XCTestCase {
         deliver([0x5B, 1, 6] + metadata, to: controller)
         deliver([0x57, 1, 0x16, 6, 10, 10, 10, 10, 10, 10], to: controller)
         acknowledgeAll(controller)
+        controller.graphicEqualizerCommand = "q=3 1000=2"
         controller.setLDACStreaming(true)
+        XCTAssertFalse(controller.supportsGraphicEqualizer)
+        XCTAssertFalse(controller.isPlayingGraphicEqualizer)
         XCTAssertNil(controller.ldacEqualizerCurve)
         controller.setEqualizerPreset(0)
         XCTAssertEqual(controller.simulatedPendingFrame?.payload, [0x58, 1, 0, 0])
